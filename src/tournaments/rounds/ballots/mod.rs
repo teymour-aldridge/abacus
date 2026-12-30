@@ -620,6 +620,13 @@ impl<'a> BallotBuilder<'a> {
             );
         }
 
+        let team_speakers = self.participants.team_speakers.get(&dt.team_id);
+        if speakers.iter().any(|(id, _)| {
+            !team_speakers.is_some_and(|members| members.contains(id))
+        }) {
+            return Err("Error: speaker does not belong to this team".into());
+        }
+
         for (j, (speaker_id, score)) in speakers.into_iter().enumerate() {
             self.scores.push(BallotScore {
                 id: Uuid::now_v7().to_string(),

@@ -274,7 +274,55 @@ impl DebateRepr {
         })
     }
 
-    /// Retrieve the most recent ballot submitted by each judge for this debate.
+    pub fn ballot_snapshot_version(&self, judge: &str) -> String {
+        let assignment = self
+            .judges_of_debate
+            .iter()
+            .find(|j| j.judge_id == judge)
+            .map(|j| (&j.id, j.status != "T"));
+        serde_json::json!([self.debate.id, judge, assignment, self.slot_keys()])
+            .to_string()
+    }
+
+    fn slot_keys(&self) -> Vec<(&str, &str, i64, i64)> {
+        self.teams_of_debate
+            .iter()
+            .map(|s| (s.id.as_str(), s.team_id.as_str(), s.side, s.seq))
+            .collect()
+    }
+
+    pub fn draw_context(&self) -> serde_json::Value {
+        let mut panel = self
+            .judges_of_debate
+            .iter()
+            .map(|j| (&j.id, &j.judge_id, &j.status))
+            .collect_vec();
+        panel.sort();
+        serde_json::json!([self.debate.id, panel, self.slot_keys()])
+    }
+
+    pub fn voting_judge(&self, id: &str) -> bool {
+        self.judges_of_debate
+            .iter()
+            .any(|j| j.judge_id == id && j.status != "T")
+    }
+
+    pub fn matches_ballot(&self, b: &BallotRepr) -> bool {
+        self.motions.contains_key(&b.metadata.motion_id)
+            && self.teams_of_debate.len() == b.team_ranks.len()
+            && self
+                .teams_of_debate
+                .iter()
+                .all(|s| b.team_ids().any(|id| id == s.team_id))
+            && b.scores.iter().all(|score| {
+                self.speakers_of_team.get(&score.team_id).is_some_and(
+                    |speakers| {
+                        speakers.iter().any(|s| s.id == score.speaker_id)
+                    },
+                )
+            })
+    }
+
     // TODO: select latest using SQL rather than ad-hoc Rust impl of what should be
     //       query logic
     #[tracing::instrument(skip(conn))]
@@ -287,11 +335,14 @@ impl DebateRepr {
         let mut latest = HashMap::new();
         for ballot in all_ballots {
             let judge_id = &ballot.metadata.judge_id;
-            if !latest.contains_key(judge_id) {
+            if self.voting_judge(judge_id) && !latest.contains_key(judge_id) {
                 latest.insert(judge_id.clone(), ballot);
             }
         }
-        latest.into_values().collect()
+        latest
+            .into_values()
+            .sorted_by_key(|b| b.metadata.judge_id.clone())
+            .collect()
     }
 
     /// Retrieve all the ballots that have been submitted for this debate, including history.
@@ -340,7 +391,9 @@ pub struct Debate {
     pub status: String,
 }
 
-#[derive(QueryableByName, Queryable, Debug, Clone, Serialize)]
+#[derive(
+    QueryableByName, Queryable, Debug, Clone, Serialize, diesel::Insertable,
+)]
 #[diesel(table_name = teams_of_debate)]
 /// This struct represents a single row in the `teams_of_debate` table.
 pub struct DebateTeam {

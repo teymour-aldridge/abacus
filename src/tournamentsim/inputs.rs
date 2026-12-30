@@ -3588,7 +3588,7 @@ impl Action {
 
                         if let Some(judge_id) = judge_id {
                             let bytes = serialize_ballot_form_for_debate(
-                                &mut *conn, &debate_id, f_form,
+                                &mut *conn, &debate_id, &judge_id, f_form,
                             );
                             drop(conn);
                             if !bytes.is_empty() {
@@ -3682,7 +3682,7 @@ fn serialize_ballot_form(
         .ok();
 
     if let Some(debate_id) = debate_id {
-        serialize_ballot_form_for_debate(conn, &debate_id, form)
+        serialize_ballot_form_for_debate(conn, &debate_id, _judge_id, form)
     } else {
         Vec::new()
     }
@@ -3691,6 +3691,7 @@ fn serialize_ballot_form(
 fn serialize_ballot_form_for_debate(
     conn: &mut SqliteConnection,
     debate_id: &str,
+    judge_id: &str,
     form: FuzzerBallotForm,
 ) -> Vec<u8> {
     use std::collections::HashMap;
@@ -3732,6 +3733,11 @@ fn serialize_ballot_form_for_debate(
             m_ids[form.motion_idx % m_ids.len()].clone(),
         );
     }
+    query.insert(
+        "snapshot_version".to_string(),
+        crate::tournaments::rounds::draws::DebateRepr::fetch(debate_id, conn)
+            .ballot_snapshot_version(judge_id),
+    );
     query.insert(
         "expected_version".to_string(),
         form.expected_version.to_string(),

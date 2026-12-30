@@ -1,3 +1,4 @@
+use crate::tournaments::deletions::{Delete, DeleteForm, DeletionSet};
 use std::collections::{HashMap, HashSet};
 
 use axum::{extract::Path, response::Redirect};
@@ -19,7 +20,8 @@ use crate::{
             BreakCategory, EligibilityRule, SpeakerCategory,
             SpeakerCategoryImplication, SpeakerThreshold,
             speaker::{
-                implication_would_create_cycle, recompute_break_eligibility,
+                TeamBreakEligibility, implication_would_create_cycle,
+                recompute_break_eligibility,
             },
         },
         manage::sidebar::SidebarWrapper,
@@ -210,8 +212,7 @@ pub async fn manage_break_page(
                                                     td { code { (category.slug) } }
                                                     td { (if category.public { "Yes" } else { "No" }) }
                                                     td class="text-end" {
-                                                        form action=(format!("/tournaments/{}/categories/speaker/{}/delete", tournament.id, category.id)) hx-post=(format!("{}{}modal=true", format!("/tournaments/{}/categories/speaker/{}/delete", tournament.id, category.id), if format!("/tournaments/{}/categories/speaker/{}/delete", tournament.id, category.id).contains('?') { "&" } else { "?" })) hx-target="#ui-modal" hx-swap="innerHTML" method="post"
-                                                            onsubmit="return confirm('Delete this speaker category? Memberships and implication links will also be removed.');" {
+                                                        form action=(format!("/tournaments/{}/categories/speaker/{}/delete", tournament.id, category.id)) hx-post=(format!("{}{}modal=true", format!("/tournaments/{}/categories/speaker/{}/delete", tournament.id, category.id), if format!("/tournaments/{}/categories/speaker/{}/delete", tournament.id, category.id).contains('?') { "&" } else { "?" })) hx-target="#ui-modal" hx-swap="innerHTML" method="post" {
                                                             button class="btn btn-sm btn-outline-danger" type="submit" { "Delete" }
                                                         }
                                                     }
@@ -272,8 +273,7 @@ pub async fn manage_break_page(
                                                         "Priority " (break_category.priority) " · break size " (break_category.break_size)
                                                     }
                                                 }
-                                                form action=(format!("/tournaments/{}/categories/break/{}/delete", tournament.id, break_category.id)) hx-post=(format!("{}{}modal=true", format!("/tournaments/{}/categories/break/{}/delete", tournament.id, break_category.id), if format!("/tournaments/{}/categories/break/{}/delete", tournament.id, break_category.id).contains('?') { "&" } else { "?" })) hx-target="#ui-modal" hx-swap="innerHTML" method="post"
-                                                    onsubmit="return confirm('Delete this break category?');" {
+                                                form action=(format!("/tournaments/{}/categories/break/{}/delete", tournament.id, break_category.id)) hx-post=(format!("{}{}modal=true", format!("/tournaments/{}/categories/break/{}/delete", tournament.id, break_category.id), if format!("/tournaments/{}/categories/break/{}/delete", tournament.id, break_category.id).contains('?') { "&" } else { "?" })) hx-target="#ui-modal" hx-swap="innerHTML" method="post" {
                                                     button class="btn btn-sm btn-outline-danger" type="submit" { "Delete" }
                                                 }
                                             }
@@ -457,23 +457,44 @@ pub async fn save_break_remark(
     )
 }
 
-pub async fn delete_break_remark(
+pub(crate) async fn delete_break_remark(
     Path((tid, team_id)): Path<(String, String)>,
     axum::extract::Query(modal_query): axum::extract::Query<
         crate::ui::response::ModalQuery,
     >,
     user: User<true>,
     mut conn: Conn<true>,
+    Form(form): Form<DeleteForm>,
 ) -> StandardResponse {
     let tournament = Tournament::fetch(&tid, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
-    Team::fetch(&team_id, &tid, &mut *conn)?;
-    diesel::delete(
-        team_break_eligibility::table
-            .filter(team_break_eligibility::tournament_id.eq(&tid))
-            .filter(team_break_eligibility::team_id.eq(&team_id)),
-    )
-    .execute(&mut *conn)?;
+    let team = Team::fetch(&team_id, &tid, &mut *conn)?;
+    use team_break_eligibility as e;
+    let overrides = e::table
+        .filter(e::tournament_id.eq(&tid))
+        .filter(e::team_id.eq(&team_id))
+        .filter(e::source.eq_any(["manual_include", "manual_exclude"]))
+        .order(e::id)
+        .load::<TeamBreakEligibility>(&mut *conn)?;
+    if overrides.is_empty() {
+        return err_not_found();
+    }
+    let mut plan = DeletionSet::default();
+    for row in overrides {
+        plan.merge(row.collect_deletions(&mut conn)?);
+    }
+    plan.effects
+        .push("Recalculate eligibility using the break rules.".into());
+    let review = form.review(
+        format!("Delete the break remark for {}", team.name),
+        format!("/tournaments/{tid}/categories/break-remarks/{team_id}/delete"),
+        format!("/tournaments/{tid}/categories#team-break-status"),
+        modal_query.modal,
+    );
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
+
     recompute_break_eligibility(&tid, &mut *conn);
     crate::tournaments::manage::workspace::after_redirect(
         modal_query,
@@ -554,46 +575,34 @@ pub async fn create_speaker_category(
     )
 }
 
-pub async fn delete_speaker_category(
+pub(crate) async fn delete_speaker_category(
     Path((tid, category_id)): Path<(String, String)>,
     axum::extract::Query(modal_query): axum::extract::Query<
         crate::ui::response::ModalQuery,
     >,
     user: User<true>,
     mut conn: Conn<true>,
+    Form(form): Form<DeleteForm>,
 ) -> StandardResponse {
     let tournament = Tournament::fetch(&tid, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
-    speaker_categories::table
+    let category = speaker_categories::table
+        .find(&category_id)
         .filter(speaker_categories::tournament_id.eq(&tid))
-        .filter(speaker_categories::id.eq(&category_id))
-        .select(speaker_categories::id)
-        .first::<String>(&mut *conn)
-        .optional()?
-        .ok_or(crate::util_resp::FailureResponse::NotFound(()))?;
+        .first::<SpeakerCategory>(&mut *conn)?;
+    let mut plan = category.collect_deletions(&mut conn)?;
+    plan.effects
+        .push("Keep the speakers and recalculate break eligibility.".into());
+    let review = form.review(
+        format!("Delete speaker category {}", category.name),
+        format!("/tournaments/{tid}/categories/speaker/{category_id}/delete"),
+        format!("/tournaments/{tid}/categories"),
+        modal_query.modal,
+    );
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
 
-    diesel::delete(
-        speaker_category_implications::table.filter(
-            speaker_category_implications::child_category_id
-                .eq(&category_id)
-                .or(speaker_category_implications::parent_category_id
-                    .eq(&category_id)),
-        ),
-    )
-    .execute(&mut *conn)?;
-    diesel::delete(
-        crate::schema::speaker_category_memberships::table.filter(
-            crate::schema::speaker_category_memberships::category_id
-                .eq(&category_id),
-        ),
-    )
-    .execute(&mut *conn)?;
-    diesel::delete(
-        speaker_categories::table
-            .filter(speaker_categories::tournament_id.eq(&tid))
-            .filter(speaker_categories::id.eq(&category_id)),
-    )
-    .execute(&mut *conn)?;
     recompute_break_eligibility(&tid, &mut *conn);
     crate::tournaments::manage::workspace::after_redirect(
         modal_query,
@@ -709,37 +718,34 @@ pub async fn create_break_category(
     )
 }
 
-pub async fn delete_break_category(
+pub(crate) async fn delete_break_category(
     Path((tid, category_id)): Path<(String, String)>,
     axum::extract::Query(modal_query): axum::extract::Query<
         crate::ui::response::ModalQuery,
     >,
     user: User<true>,
     mut conn: Conn<true>,
+    Form(form): Form<DeleteForm>,
 ) -> StandardResponse {
     let tournament = Tournament::fetch(&tid, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
-    break_categories::table
+    let category = break_categories::table
+        .find(&category_id)
         .filter(break_categories::tournament_id.eq(&tid))
-        .filter(break_categories::id.eq(&category_id))
-        .select(break_categories::id)
-        .first::<String>(&mut *conn)
-        .optional()?
-        .ok_or(crate::util_resp::FailureResponse::NotFound(()))?;
+        .first::<BreakCategory>(&mut *conn)?;
+    let mut plan = category.collect_deletions(&mut conn)?;
+    plan.effects
+        .push("Remove the break rule. Keep the teams.".into());
+    let review = form.review(
+        format!("Delete break category {}", category.name),
+        format!("/tournaments/{tid}/categories/break/{category_id}/delete"),
+        format!("/tournaments/{tid}/categories"),
+        modal_query.modal,
+    );
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
 
-    diesel::delete(
-        crate::schema::team_break_eligibility::table.filter(
-            crate::schema::team_break_eligibility::break_category_id
-                .eq(&category_id),
-        ),
-    )
-    .execute(&mut *conn)?;
-    diesel::delete(
-        break_categories::table
-            .filter(break_categories::tournament_id.eq(&tid))
-            .filter(break_categories::id.eq(&category_id)),
-    )
-    .execute(&mut *conn)?;
     crate::tournaments::manage::workspace::after_redirect(
         modal_query,
         Redirect::to(&format!("/tournaments/{tid}/categories")),
@@ -837,22 +843,49 @@ pub async fn add_implication(
     )
 }
 
-pub async fn delete_implication(
+pub(crate) async fn delete_implication(
     Path((tid, implication_id)): Path<(String, String)>,
     axum::extract::Query(modal_query): axum::extract::Query<
         crate::ui::response::ModalQuery,
     >,
     user: User<true>,
     mut conn: Conn<true>,
+    Form(form): Form<DeleteForm>,
 ) -> StandardResponse {
     let tournament = Tournament::fetch(&tid, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
-    diesel::delete(
-        speaker_category_implications::table
-            .filter(speaker_category_implications::tournament_id.eq(&tid))
-            .filter(speaker_category_implications::id.eq(&implication_id)),
-    )
-    .execute(&mut *conn)?;
+    use speaker_category_implications as links;
+    let implication = links::table
+        .find(&implication_id)
+        .filter(links::tournament_id.eq(&tid))
+        .first::<SpeakerCategoryImplication>(&mut *conn)?;
+    let mut plan = implication.collect_deletions(&mut conn)?;
+    plan.effects
+        .push("Keep both categories and direct memberships.".into());
+    plan.effects.push("Recalculate break eligibility.".into());
+    let mut name = |id: &str| {
+        speaker_categories::table
+            .find(id)
+            .filter(speaker_categories::tournament_id.eq(&tid))
+            .select(speaker_categories::name)
+            .first::<String>(&mut *conn)
+    };
+    let review = form.review(
+        format!(
+            "Remove the implication from {} to {}",
+            name(&implication.child_category_id)?,
+            name(&implication.parent_category_id)?
+        ),
+        format!(
+            "/tournaments/{tid}/categories/implications/{implication_id}/delete"
+        ),
+        format!("/tournaments/{tid}/categories"),
+        modal_query.modal,
+    );
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
+
     recompute_break_eligibility(&tid, &mut *conn);
     crate::tournaments::manage::workspace::after_redirect(
         modal_query,

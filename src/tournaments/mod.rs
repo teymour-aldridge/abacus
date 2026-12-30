@@ -19,6 +19,7 @@ use crate::{
 pub mod categories;
 pub mod config;
 pub mod create;
+pub(crate) mod deletions;
 pub mod feedback;
 pub mod manage;
 pub mod motions;

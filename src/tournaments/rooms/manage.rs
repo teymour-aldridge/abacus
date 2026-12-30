@@ -1,14 +1,12 @@
+use crate::tournaments::deletions::{Delete, DeleteForm};
 use crate::{
     auth::User,
-    schema::{
-        debates, judge_room_constraints, room_categories, rooms,
-        rooms_of_category, speaker_room_constraints,
-    },
+    schema::{room_categories, rooms, rooms_of_category},
     state::Conn,
     tournaments::{
         Tournament,
         manage::sidebar::SidebarWrapper,
-        rooms::{Room, RoomCategory},
+        rooms::{Room, RoomCategory, RoomsOfRoomCategory},
         rounds::TournamentRounds,
     },
     util_resp::{FailureResponse, StandardResponse},
@@ -78,7 +76,6 @@ pub async fn manage_rooms_page(
         .load::<RoomCategory>(&mut *conn)
         .unwrap();
 
-    use crate::tournaments::rooms::RoomsOfRoomCategory;
     let category_ids: Vec<String> =
         categories.iter().map(|c| c.id.clone()).collect();
 
@@ -151,7 +148,7 @@ pub async fn manage_rooms_page(
                                             td class="fw-medium" { (room.name) }
                                             td class="text-end" {
                                                 form action=(format!("/tournaments/{}/rooms/{}/delete", tournament.id, room.id)) hx-post=(format!("{}{}modal=true", format!("/tournaments/{}/rooms/{}/delete", tournament.id, room.id), if format!("/tournaments/{}/rooms/{}/delete", tournament.id, room.id).contains('?') { "&" } else { "?" })) hx-target="#ui-modal" hx-swap="innerHTML" method="post"
-                                                    onsubmit="return confirm('Are you sure? This cannot be undone.');" {
+                                                    {
                                                     button type="submit" class="btn btn-sm btn-link text-danger text-decoration-none" { "Delete" }
                                                 }
                                             }
@@ -190,8 +187,7 @@ pub async fn manage_rooms_page(
                                             }
                                             p class="mb-0 text-muted small" { (category.description) }
                                         }
-                                        form action=(format!("/tournaments/{}/rooms/categories/{}/delete", tournament.id, category.id)) hx-post=(format!("{}{}modal=true", format!("/tournaments/{}/rooms/categories/{}/delete", tournament.id, category.id), if format!("/tournaments/{}/rooms/categories/{}/delete", tournament.id, category.id).contains('?') { "&" } else { "?" })) hx-target="#ui-modal" hx-swap="innerHTML" method="post"
-                                            onsubmit="return confirm('Delete this category? Assigned rooms will remain.');" {
+                                        form action=(format!("/tournaments/{}/rooms/categories/{}/delete", tournament.id, category.id)) hx-post=(format!("{}{}modal=true", format!("/tournaments/{}/rooms/categories/{}/delete", tournament.id, category.id), if format!("/tournaments/{}/rooms/categories/{}/delete", tournament.id, category.id).contains('?') { "&" } else { "?" })) hx-target="#ui-modal" hx-swap="innerHTML" method="post" {
                                             button type="submit" class="btn btn-sm btn-outline-danger" { "Delete" }
                                         }
                                     }
@@ -318,47 +314,39 @@ pub async fn create_room(
     )
 }
 
-pub async fn delete_room(
+#[derive(Deserialize)]
+pub struct RemoveRoomForm {
+    room_id: String,
+    #[serde(flatten)]
+    deletion: DeleteForm,
+}
+
+pub(crate) async fn delete_room(
     Path((tid, room_id)): Path<(String, String)>,
     axum::extract::Query(modal_query): axum::extract::Query<
         crate::ui::response::ModalQuery,
     >,
     user: User<true>,
     mut conn: Conn<true>,
+    Form(form): Form<DeleteForm>,
 ) -> StandardResponse {
     let tournament = Tournament::fetch(&tid, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
 
-    rooms::table
-        .filter(rooms::id.eq(&room_id))
+    let room = rooms::table
+        .find(&room_id)
         .filter(rooms::tournament_id.eq(&tid))
-        .select(rooms::id)
-        .first::<String>(&mut *conn)
-        .optional()
-        .map_err(FailureResponse::from)?
-        .ok_or_else(|| FailureResponse::NotFound(()))?;
-
-    diesel::update(
-        debates::table.filter(
-            debates::tournament_id
-                .eq(&tid)
-                .and(debates::room_id.eq(Some(room_id.clone()))),
-        ),
-    )
-    .set(debates::room_id.eq(None::<String>))
-    .execute(&mut *conn)
-    .map_err(FailureResponse::from)?;
-
-    diesel::delete(
-        rooms_of_category::table
-            .filter(rooms_of_category::room_id.eq(&room_id)),
-    )
-    .execute(&mut *conn)
-    .map_err(FailureResponse::from)?;
-
-    diesel::delete(rooms::table.filter(rooms::id.eq(room_id)))
-        .execute(&mut *conn)
-        .map_err(FailureResponse::from)?;
+        .first::<Room>(&mut *conn)?;
+    let plan = room.collect_deletions(&mut conn)?;
+    let review = form.review(
+        format!("Delete room {}", room.name),
+        format!("/tournaments/{tid}/rooms/{room_id}/delete"),
+        format!("/tournaments/{tid}/rooms"),
+        modal_query.modal,
+    );
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
 
     crate::tournaments::manage::workspace::after_redirect(
         modal_query,
@@ -410,49 +398,33 @@ pub async fn create_category(
     )
 }
 
-pub async fn delete_category(
+pub(crate) async fn delete_category(
     Path((tid, cat_id)): Path<(String, String)>,
     axum::extract::Query(modal_query): axum::extract::Query<
         crate::ui::response::ModalQuery,
     >,
     user: User<true>,
     mut conn: Conn<true>,
+    Form(form): Form<DeleteForm>,
 ) -> StandardResponse {
     let tournament = Tournament::fetch(&tid, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
-
-    room_categories::table
-        .filter(room_categories::id.eq(&cat_id))
+    let category = room_categories::table
+        .find(&cat_id)
         .filter(room_categories::tournament_id.eq(&tid))
-        .select(room_categories::id)
-        .first::<String>(&mut *conn)
-        .optional()
-        .map_err(FailureResponse::from)?
-        .ok_or_else(|| FailureResponse::NotFound(()))?;
-
-    conn.transaction(|conn| {
-        diesel::delete(
-            speaker_room_constraints::table
-                .filter(speaker_room_constraints::category_id.eq(&cat_id)),
-        )
-        .execute(conn)?;
-        diesel::delete(
-            judge_room_constraints::table
-                .filter(judge_room_constraints::category_id.eq(&cat_id)),
-        )
-        .execute(conn)?;
-        diesel::delete(
-            rooms_of_category::table
-                .filter(rooms_of_category::category_id.eq(&cat_id)),
-        )
-        .execute(conn)?;
-        diesel::delete(
-            room_categories::table.filter(room_categories::id.eq(&cat_id)),
-        )
-        .execute(conn)?;
-        Ok::<_, diesel::result::Error>(())
-    })
-    .map_err(FailureResponse::from)?;
+        .first::<RoomCategory>(&mut *conn)?;
+    let mut plan = category.collect_deletions(&mut conn)?;
+    plan.effects
+        .push("Delete the category. Keep rooms and draw assignments.".into());
+    let review = form.review(
+        format!("Delete room category {}", category.private_name),
+        format!("/tournaments/{tid}/rooms/categories/{cat_id}/delete"),
+        format!("/tournaments/{tid}/rooms"),
+        modal_query.modal,
+    );
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
 
     crate::tournaments::manage::workspace::after_redirect(
         modal_query,
@@ -492,8 +464,6 @@ pub async fn add_room_to_category(
         return Err(FailureResponse::NotFound(()));
     }
 
-    use crate::tournaments::rooms::RoomsOfRoomCategory;
-
     // Check if relation already exists to avoid unique constraint error
     let exists = rooms_of_category::table
         .filter(rooms_of_category::category_id.eq(&cat_id))
@@ -528,38 +498,38 @@ pub async fn remove_room_from_category(
     >,
     user: User<true>,
     mut conn: Conn<true>,
-    Form(form): Form<AddRoomToCategoryForm>,
+    Form(form): Form<RemoveRoomForm>,
 ) -> StandardResponse {
     let tournament = Tournament::fetch(&tid, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
-
-    let category_exists = room_categories::table
-        .filter(room_categories::id.eq(&cat_id))
+    let category = room_categories::table
+        .find(&cat_id)
         .filter(room_categories::tournament_id.eq(&tid))
-        .select(room_categories::id)
-        .first::<String>(&mut *conn)
-        .optional()
-        .map_err(FailureResponse::from)?
-        .is_some();
-    let room_exists = rooms::table
-        .filter(rooms::id.eq(&form.room_id))
+        .select(room_categories::private_name)
+        .first::<String>(&mut *conn)?;
+    let room = rooms::table
+        .find(&form.room_id)
         .filter(rooms::tournament_id.eq(&tid))
-        .select(rooms::id)
-        .first::<String>(&mut *conn)
-        .optional()
-        .map_err(FailureResponse::from)?
-        .is_some();
-    if !category_exists || !room_exists {
-        return Err(FailureResponse::NotFound(()));
+        .select(rooms::name)
+        .first::<String>(&mut *conn)?;
+    let link = rooms_of_category::table
+        .filter(rooms_of_category::category_id.eq(&cat_id))
+        .filter(rooms_of_category::room_id.eq(&form.room_id))
+        .first::<RoomsOfRoomCategory>(&mut *conn)?;
+    let mut plan = link.collect_deletions(&mut conn)?;
+    plan.effects.push(
+        "Unlink the room. Keep the room, category and draw assignments.".into(),
+    );
+    let mut review = form.deletion.review(
+        format!("Remove {room} from {category}"),
+        format!("/tournaments/{tid}/rooms/categories/{cat_id}/remove_room"),
+        format!("/tournaments/{tid}/rooms"),
+        modal_query.modal,
+    );
+    review.fields.push(("room_id", &form.room_id));
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
     }
-
-    diesel::delete(
-        rooms_of_category::table
-            .filter(rooms_of_category::category_id.eq(&cat_id))
-            .filter(rooms_of_category::room_id.eq(&form.room_id)),
-    )
-    .execute(&mut *conn)
-    .map_err(FailureResponse::from)?;
 
     crate::tournaments::manage::workspace::after_redirect(
         modal_query,

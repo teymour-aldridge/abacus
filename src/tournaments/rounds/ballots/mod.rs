@@ -26,7 +26,7 @@ pub mod form;
 pub mod manage;
 pub mod public;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct BallotRepr {
     pub metadata: BallotMetadata,
     pub scores: Vec<BallotScore>,
@@ -397,7 +397,7 @@ pub fn update_debate_status(
     .unwrap();
 }
 
-#[derive(Queryable, Debug, Clone)]
+#[derive(Queryable, Debug, Clone, serde::Serialize)]
 pub struct BallotMetadata {
     pub id: String,
     pub tournament_id: String,
@@ -413,6 +413,7 @@ pub struct BallotMetadata {
 #[derive(Queryable, QueryableByName, Clone, Debug)]
 #[diesel(check_for_backend(Sqlite))]
 #[diesel(table_name = team_ranks_of_ballot)]
+#[derive(serde::Serialize)]
 pub struct BallotTeamRank {
     pub id: String,
     pub tournament_id: String,
@@ -424,6 +425,7 @@ pub struct BallotTeamRank {
 #[derive(Queryable, QueryableByName, Clone, Debug)]
 #[diesel(check_for_backend(Sqlite))]
 #[diesel(table_name = speaker_scores_of_ballot)]
+#[derive(serde::Serialize)]
 pub struct BallotScore {
     pub id: String,
     pub tournament_id: String,
@@ -563,7 +565,11 @@ impl<'a> BallotBuilder<'a> {
             return Err("Error: invalid motion".into());
         }
 
-        metadata.version = required_version;
+        metadata.version = if metadata.editor_id.is_some() {
+            required_version.max(1)
+        } else {
+            required_version
+        };
 
         let num_advancing = if round.is_elim() {
             Some(num_advancing_for_elim_round(tournament, round, conn))

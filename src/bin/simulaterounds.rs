@@ -164,7 +164,7 @@ fn simulate_concurrent_in_rounds(
             &round,
             Box::new(drawalgs::general::make_inround_draw),
             conn,
-            true,
+            |_| Ok(None::<()>),
         )
         .expect("failed to create draw");
     }

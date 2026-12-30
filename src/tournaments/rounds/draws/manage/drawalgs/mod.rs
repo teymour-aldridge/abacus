@@ -11,8 +11,8 @@ use rand::SeedableRng;
 use serde::{Deserialize, Serialize};
 
 use crate::schema::{
-    agg_team_results_of_debate, break_categories, debates, judges_of_debate,
-    rounds, team_availability, team_break_eligibility, teams_of_debate,
+    agg_team_results_of_debate, break_categories, debates, rounds,
+    team_availability, team_break_eligibility, teams_of_debate,
     tickets_of_round, tournaments,
 };
 use crate::tournaments::rounds::draws::manage::drawalgs::general::TeamsOfRoom;
@@ -64,17 +64,22 @@ pub struct DrawInput {
 ///
 /// **Important**: this function is long-running and should always be executed
 /// on a background thread (i.e. not the async executor).
-#[tracing::instrument(skip(draw_generator, conn))]
-pub fn do_draw(
+#[tracing::instrument(skip(draw_generator, conn, before_install))]
+pub fn do_draw<C: LoadConnection<Backend = Sqlite>, R>(
     tournament: Tournament,
     round: &Round,
     draw_generator: Box<
         dyn Fn(DrawInput) -> Result<Vec<TeamsOfRoom>, MakeDrawError>
             + UnwindSafe,
     >,
-    conn: &mut impl LoadConnection<Backend = Sqlite>,
-    force: bool,
-) -> Result<(), MakeDrawError> {
+    conn: &mut C,
+    before_install: impl FnOnce(
+        &mut C,
+    ) -> Result<
+        Option<R>,
+        crate::util_resp::FailureResponse,
+    >,
+) -> Result<Option<R>, MakeDrawError> {
     let ticket_id = conn
         .transaction(|conn| -> Result<Result<_, _>, diesel::result::Error> {
             diesel::delete(
@@ -95,23 +100,7 @@ pub fn do_draw(
                 .get_result::<Option<i64>>(conn)
                 .unwrap();
 
-            if let Some(previous_ticket_seq) = previous_ticket_seq
-                && force
-            {
-                let id = uuid::Uuid::now_v7().to_string();
-                diesel::insert_into(tickets_of_round::table)
-                    .values((
-                        tickets_of_round::id.eq(&id),
-                        tickets_of_round::round_id.eq(&round.id),
-                        tickets_of_round::seq.eq(previous_ticket_seq + 1),
-                        tickets_of_round::kind.eq("draw"),
-                        tickets_of_round::acquired.eq(Utc::now().naive_utc()),
-                        tickets_of_round::released.eq(false),
-                    ))
-                    .execute(conn)
-                    .unwrap();
-                Ok(Ok(id))
-            } else if previous_ticket_seq.is_some() && !force {
+            if previous_ticket_seq.is_some() {
                 return Ok(Err(MakeDrawError::AlreadyInProgress));
             } else {
                 let id = uuid::Uuid::now_v7().to_string();
@@ -138,7 +127,7 @@ pub fn do_draw(
         round,
         draw_generator,
         conn,
-        force,
+        before_install,
         &ticket_id,
     );
 
@@ -154,17 +143,22 @@ pub fn do_draw(
     result
 }
 
-fn draw_with_ticket(
+fn draw_with_ticket<C: LoadConnection<Backend = Sqlite>, R>(
     tournament: Tournament,
     round: &Round,
     draw_generator: Box<
         dyn Fn(DrawInput) -> Result<Vec<TeamsOfRoom>, MakeDrawError>
             + UnwindSafe,
     >,
-    conn: &mut impl LoadConnection<Backend = Sqlite>,
-    force: bool,
+    conn: &mut C,
+    before_install: impl FnOnce(
+        &mut C,
+    ) -> Result<
+        Option<R>,
+        crate::util_resp::FailureResponse,
+    >,
     ticket_id: &str,
-) -> Result<(), MakeDrawError> {
+) -> Result<Option<R>, MakeDrawError> {
     let standings = TeamStandings::fetch(&tournament.id, conn);
     let history = TeamHistory::fetch(&tournament.id, conn);
     let opponent_history =
@@ -253,7 +247,10 @@ fn draw_with_ticket(
     };
 
     conn.transaction(
-        |conn| -> Result<Result<(), MakeDrawError>, diesel::result::Error> {
+        |conn| -> Result<
+            Result<Option<R>, MakeDrawError>,
+            crate::util_resp::FailureResponse,
+        > {
             let (tickets1, tickets2) = diesel::alias!(
                 tickets_of_round as tickets1,
                 tickets_of_round as tickets2
@@ -267,9 +264,7 @@ fn draw_with_ticket(
                                 .eq(&round.id),
                         )
                         .filter(
-                            tickets1
-                                .field(tickets_of_round::kind)
-                                .eq("draw"),
+                            tickets1.field(tickets_of_round::kind).eq("draw"),
                         )
                         .filter(
                             tickets1
@@ -277,91 +272,54 @@ fn draw_with_ticket(
                                 .eq(false),
                         )
                         .filter(
-                            tickets1.field(tickets_of_round::seq).gt(
-                                tickets2
-                                    .select(
-                                        tickets2.field(
-                                            tickets_of_round::seq,
-                                        ),
-                                    )
-                                    .filter(
-                                        tickets2
-                                            .field(tickets_of_round::id)
-                                            .eq(ticket_id),
-                                    )
-                                    .into_boxed()
-                                    .single_value()
-                                    .assume_not_null(),
-                            ),
+                            tickets1.field(tickets_of_round::seq).gt(tickets2
+                                .select(tickets2.field(tickets_of_round::seq))
+                                .filter(
+                                    tickets2
+                                        .field(tickets_of_round::id)
+                                        .eq(ticket_id),
+                                )
+                                .into_boxed()
+                                .single_value()
+                                .assume_not_null()),
                         )
                         .filter(
-                            tickets1
-                                .field(tickets_of_round::id)
-                                .ne(ticket_id),
+                            tickets1.field(tickets_of_round::id).ne(ticket_id),
                         ),
                 ))
                 .get_result::<bool>(conn)
                 .unwrap();
 
             let response = if !exists_active_ticket_with_higher_seq {
+                if let Some(response) = before_install(conn)? {
+                    return Ok(Ok(Some(response)));
+                }
+                if diesel::select(diesel::dsl::exists(
+                    debates::table.filter(debates::round_id.eq(&round.id)),
+                ))
+                .get_result::<bool>(conn)?
+                {
+                    return Err(
+                        crate::util_resp::FailureResponse::ServerError(()),
+                    );
+                }
                 // Remember the opening choice only when the draw succeeds.
                 // Existing brackets never depend on subsequent setting changes.
                 if opening_elimination {
                     diesel::update(tournaments::table.find(&tournament.id))
-                        .set(tournaments::elimination_draw_algorithm
-                            .eq(&tournament.elimination_draw_algorithm))
-                        .execute(conn)
-                        .unwrap();
-                }
-                if force {
-                    tracing::info!("Force flag set, deleting existing debates for round: {}", round.id);
-                    diesel::delete(
-                        judges_of_debate::table.filter(
-                            judges_of_debate::debate_id.eq_any(
-                                debates::table
-                                    .filter(
-                                        debates::round_id
-                                            .eq(&round.id),
-                                    )
-                                    .select(debates::id),
-                            ),
-                        ),
-                    )
-                    .execute(conn)
-                    .unwrap();
-                    diesel::delete(
-                        teams_of_debate::table.filter(
-                            teams_of_debate::debate_id.eq_any(
-                                debates::table
-                                    .filter(
-                                        debates::round_id
-                                            .eq(&round.id),
-                                    )
-                                    .select(debates::id),
-                            ),
-                        ),
-                    )
-                    .execute(conn)
-                    .unwrap();
-                    diesel::delete(
-                        debates::table
-                            .filter(debates::round_id.eq(&round.id)),
-                    )
-                    .execute(conn)
-                    .unwrap();
+                        .set(
+                            tournaments::elimination_draw_algorithm
+                                .eq(&tournament.elimination_draw_algorithm),
+                        )
+                        .execute(conn)?;
                 }
 
-                diesel::update(
-                    rounds::table
-                        .filter(rounds::id.eq(&round.id)),
-                )
-                .set((
-                    rounds::draw_status.eq("draft"),
-                    rounds::draw_released_at
-                        .eq(None::<NaiveDateTime>),
-                ))
-                .execute(conn)
-                .unwrap();
+                diesel::update(rounds::table.filter(rounds::id.eq(&round.id)))
+                    .set((
+                        rounds::draw_status.eq("draft"),
+                        rounds::draw_released_at.eq(None::<NaiveDateTime>),
+                    ))
+                    .execute(conn)?;
 
                 let mut debates = Vec::new();
                 let mut debate_teams = Vec::new();
@@ -385,44 +343,40 @@ fn draw_with_ticket(
                         debate_teams.push((
                             teams_of_debate::id
                                 .eq(uuid::Uuid::now_v7().to_string()),
-                            teams_of_debate::debate_id
-                                .eq(debate_id.clone()),
-                            teams_of_debate::team_id
-                                .eq(prop_team.id.clone()),
+                            teams_of_debate::debate_id.eq(debate_id.clone()),
+                            teams_of_debate::team_id.eq(prop_team.id.clone()),
                             teams_of_debate::side.eq(0),
                             teams_of_debate::seq.eq(i as i64),
-                            teams_of_debate::tournament_id.eq(tournament.id.clone())
+                            teams_of_debate::tournament_id
+                                .eq(tournament.id.clone()),
                         ))
                     }
                     for (i, opp_team) in room.1.iter().enumerate() {
                         debate_teams.push((
                             teams_of_debate::id
                                 .eq(uuid::Uuid::now_v7().to_string()),
-                            teams_of_debate::debate_id
-                                .eq(debate_id.clone()),
-                            teams_of_debate::team_id
-                                .eq(opp_team.id.clone()),
+                            teams_of_debate::debate_id.eq(debate_id.clone()),
+                            teams_of_debate::team_id.eq(opp_team.id.clone()),
                             teams_of_debate::side.eq(1),
                             teams_of_debate::seq.eq(i as i64),
-                            teams_of_debate::tournament_id.eq(tournament.id.clone())
+                            teams_of_debate::tournament_id
+                                .eq(tournament.id.clone()),
                         ))
                     }
                 }
 
                 let n = diesel::insert_into(debates::table)
                     .values(&debates)
-                    .execute(conn)
-                    .unwrap();
+                    .execute(conn)?;
                 assert_eq!(n, debates.len());
 
                 let n = diesel::insert_into(teams_of_debate::table)
                     .values(&debate_teams)
-                    .execute(conn)
-                    .unwrap();
+                    .execute(conn)?;
                 assert_eq!(n, debate_teams.len());
                 update_pullups(&round.id, conn)?;
 
-                Ok(Ok(()))
+                Ok(Ok(None))
             } else {
                 Ok(Err(MakeDrawError::TicketExpired))
             };
@@ -432,7 +386,10 @@ fn draw_with_ticket(
             response
         },
     )
-    .unwrap()
+    .unwrap_or_else(|error| {
+        tracing::error!(?error, "Draw installation failed");
+        Err(MakeDrawError::Panic)
+    })
 }
 
 fn teams_eligible_for_round(

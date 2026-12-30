@@ -148,6 +148,15 @@ fn table<'a>(
     data: &'a ParticipantDisplay,
     access: &'a TournamentAccess,
 ) -> impl Renderable + 'a {
+    participant_table(tid, data, access, false)
+}
+
+fn participant_table<'a>(
+    tid: &'a str,
+    data: &'a ParticipantDisplay,
+    access: &'a TournamentAccess,
+    team_only: bool,
+) -> impl Renderable + 'a {
     maud! { (ui::html(|ctx: &TournamentAccess, out| {
         maud! {
             div id="participant-list" hx-swap-oob="outerHTML" {
@@ -156,11 +165,13 @@ fn table<'a>(
                         (ui::presentation::publication::<TournamentAccess>("Names and institutions",ui::presentation::Publication::Public).bind(ctx))
                         span class="ms-2" { "Email addresses " (ui::presentation::restricted::<TournamentAccess>("Participant managers").bind(ctx)) }
                     }
-                        (ui::presentation::action(|c: &TournamentAccess| c.allows(Permission::ManageParticipants), &format!("/tournaments/{tid}/teams/create"), "Add team", true).bind(ctx))
-                        (ui::presentation::action(|c: &TournamentAccess| c.allows(Permission::ManageParticipants), &format!("/tournaments/{tid}/judges/create"), "Add judge", true).bind(ctx))
+                        @if !team_only {
+                            (ui::presentation::action(|c: &TournamentAccess| c.allows(Permission::ManageParticipants), &format!("/tournaments/{tid}/teams/create"), "Add team", true).bind(ctx))
+                            (ui::presentation::action(|c: &TournamentAccess| c.allows(Permission::ManageParticipants), &format!("/tournaments/{tid}/judges/create"), "Add judge", true).bind(ctx))
+                        }
                     }.render_to(out);
                 })).bind(ctx))
-                h2 { "Teams" }
+                @if !team_only { h2 { "Teams" } }
                 table class="table" { thead { tr { th { "Team" } th { "Speakers" } @if ctx.allows(Permission::ManageParticipants) { th { "Actions" } } } }
                     tbody { @for team in &data.teams { tr {
                         td { a href=(format!("/tournaments/{tid}/teams/{}",team.id)) { (team.name) } }
@@ -176,6 +187,7 @@ fn table<'a>(
                         } }
                     } } }
                 }
+                @if !team_only {
                 h2 { "Judges" }
                 table class="table" { thead { tr { th { "Name" } th { "Institution" } @if ctx.allows(Permission::ManageParticipants) { th { "Actions" } } } }
                     tbody { @for judge in &data.judges { tr {
@@ -184,8 +196,14 @@ fn table<'a>(
                         @if ctx.allows(Permission::ManageParticipants) { td {
                             (ui::presentation::action(|c: &TournamentAccess| c.allows(Permission::ManageParticipants),&format!("/tournaments/{tid}/judges/{}/edit",judge.id),"Edit",true).bind(ctx))
                             @if ctx.is_superuser() { (ui::presentation::action(|c: &TournamentAccess| c.is_superuser(),&format!("/tournaments/{tid}/participants/judge/{}/constraints",judge.id),"Room preferences",true).bind(ctx)) }
+                            @if ctx.is_superuser() {
+                                form class="d-inline" method="post" action=(format!("/tournaments/{tid}/judges/{}/delete",judge.id)) {
+                                    button type="submit" class="btn btn-outline-danger" { "Delete" }
+                                }
+                            }
                         } }
                     } } }
+                }
                 }
             }
         }.render_to(out);
@@ -280,9 +298,22 @@ pub async fn team_details(
     )?;
     let mut data = load(&tid, &access, &mut *conn)?;
     data.teams.retain(|team| team.id == id);
-    data.judges.clear();
+
     if data.teams.is_empty() {
         return Err(FailureResponse::NotFound(()));
     }
-    success(Page::new().user_opt(user).tournament(tournament).active_nav(crate::template::ActiveNav::Participants).body(maud!{div class="container py-4" {h1 {"Team details"} (table(&tid,&data,&access))}}).render())
+    success(Page::new().user_opt(user).tournament(tournament).active_nav(crate::template::ActiveNav::Participants).body(maud!{
+        div class="container py-4" {
+            h1 {"Team details"}
+            (participant_table(&tid,&data,&access,true))
+            @if access.is_superuser() {
+                form class="mt-4 d-flex flex-wrap gap-2" action=(format!("/tournaments/{tid}/teams/{id}/remove")) method="post" {
+
+                    button class="btn btn-outline-danger" type="submit" {
+                        "Delete team"
+                    }
+                }
+            }
+        }
+    }).render())
 }

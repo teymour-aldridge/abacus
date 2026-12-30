@@ -1,3 +1,4 @@
+use crate::tournaments::deletions::{Delete, DeleteForm};
 use axum::{
     extract::{Form, Path},
     response::Redirect,
@@ -5,6 +6,7 @@ use axum::{
 use diesel::prelude::*;
 use hypertext::{Renderable, maud, prelude::*};
 use serde::{Deserialize, Serialize};
+
 use uuid::Uuid;
 
 use crate::{
@@ -118,7 +120,7 @@ impl Renderable for FeedbackConfigRenderer {
 
                                             form method="post" action=(format!("/tournaments/{}/feedback/manage/delete", self.tournament.id)) hx-post=(format!("{}{}modal=true", format!("/tournaments/{}/feedback/manage/delete", self.tournament.id), if format!("/tournaments/{}/feedback/manage/delete", self.tournament.id).contains('?') { "&" } else { "?" })) hx-target="#ui-modal" hx-swap="innerHTML" class="d-inline" {
                                                 input type="hidden" name="question_id" value=(question.id);
-                                                button type="submit" class="btn btn-sm btn-outline-danger" onclick="return confirm('Are you sure?')" { "Delete" }
+                                                button type="submit" class="btn btn-sm btn-outline-danger" { "Delete" }
                                             }
 
                                             @if i > 0 {
@@ -371,6 +373,8 @@ pub async fn edit_feedback_question(
 
 #[derive(Deserialize)]
 pub struct DeleteQuestionForm {
+    #[serde(flatten)]
+    deletion: DeleteForm,
     question_id: String,
 }
 
@@ -381,23 +385,28 @@ pub async fn delete_feedback_question(
     >,
     user: User<true>,
     mut conn: Conn<true>,
-    axum_extra::extract::Form(form): axum_extra::extract::Form<
-        DeleteQuestionForm,
-    >,
+    Form(form): Form<DeleteQuestionForm>,
 ) -> StandardResponse {
     let tournament = Tournament::fetch(&tournament_id, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
-    feedback_questions::table
-        .filter(feedback_questions::tournament_id.eq(&tournament_id))
-        .filter(feedback_questions::id.eq(&form.question_id))
-        .select(feedback_questions::id)
-        .first::<String>(&mut *conn)
-        .optional()?
-        .ok_or(crate::util_resp::FailureResponse::NotFound(()))?;
-
-    diesel::delete(feedback_questions::table.find(&form.question_id))
-        .execute(&mut *conn)
-        .unwrap();
+    let tid = &tournament_id;
+    let question = feedback_questions::table
+        .find(&form.question_id)
+        .filter(feedback_questions::tournament_id.eq(tid))
+        .first::<FeedbackQuestion>(&mut *conn)?;
+    let mut plan = question.collect_deletions(&mut conn)?;
+    plan.effects
+        .push("Remove the question from the feedback form.".into());
+    let mut review = form.deletion.review(
+        format!("Delete feedback question “{}”", question.question),
+        format!("/tournaments/{tid}/feedback/manage/delete"),
+        format!("/tournaments/{tid}/feedback/manage"),
+        modal_query.modal,
+    );
+    review.fields.push(("question_id", &form.question_id));
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
 
     crate::tournaments::manage::workspace::after_redirect(
         modal_query,

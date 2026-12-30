@@ -258,6 +258,7 @@ pub fn create_app(pool: DbPool) -> Router {
         // Teams
         .route("/tournaments/:id/teams/create", get(crate::tournaments::participants::manage::create_team::create_teams_page).post(crate::tournaments::participants::manage::create_team::do_create_team))
         .route("/tournaments/:id/teams/:team_id", get(crate::tournaments::participants::manage::manage_team::manage_team_page))
+        .route("/tournaments/:id/teams/:team_id/remove", post(crate::tournaments::deletions::team::remove))
         .route("/tournaments/:id/teams/:team_id/edit", get(crate::tournaments::participants::manage::manage_team::edit_team_details_page).post(crate::tournaments::participants::manage::manage_team::do_edit_team_details))
         // todo: the `participants` part should be standardised across the
         // application
@@ -271,6 +272,7 @@ pub fn create_app(pool: DbPool) -> Router {
 
         // Judges
         .route("/tournaments/:id/judges/create", get(crate::tournaments::participants::manage::create_judge::create_judge_page).post(crate::tournaments::participants::manage::create_judge::do_create_judge))
+        .route("/tournaments/:id/judges/:judge_id/delete", post(crate::tournaments::deletions::judge::delete))
         .route("/tournaments/:id/judges/:judge_id/edit", get(crate::tournaments::participants::manage::manage_judge::edit_judge_details_page).post(crate::tournaments::participants::manage::manage_judge::do_edit_judge_details))
 
         // Constraints (unified for both speakers and judges)

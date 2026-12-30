@@ -19,7 +19,7 @@ use crate::{
         rounds::{
             Round,
             ballots::{BallotRepr, aggregate::aggregate_ballot_set},
-            draws::{DebateRepr, RoundDrawRepr},
+            draws::RoundDrawRepr,
         },
         standings::compute::refresh_saved_standings,
     },
@@ -85,7 +85,7 @@ impl Renderable for ResultsView {
                                             form action=(format!("/tournaments/{}/rounds/{}/complete", self.tournament.id, round.id)) method="post" hx-post=(format!("/tournaments/{}/rounds/{}/complete?modal=true", self.tournament.id, round.id)) hx-target="#ui-modal" class="mb-2" {
                                                 input type="hidden" name="completed" value="false";
                                                 button class="btn btn-outline-secondary w-100" type="submit" {
-                                                    "Mark Incomplete"
+                                                    "Review reopening"
                                                 }
                                             }
                                         } @else {
@@ -176,6 +176,7 @@ fn result_controls(
 #[derive(Deserialize, Debug)]
 pub struct SetRoundCompleted {
     completed: bool,
+    snapshot_version: Option<String>,
 }
 
 pub async fn set_round_completed(
@@ -190,15 +191,37 @@ pub async fn set_round_completed(
 
     let round = Round::fetch(&tournament_id, &round_id, &mut *conn)?;
 
-    // If marking as incomplete, also unpublish results (maintain invariant)
     if !form.completed {
-        diesel::update(rounds::table.find(&round.id))
-            .set((
-                rounds::completed.eq(false),
-                rounds::results_published_at.eq(None::<chrono::NaiveDateTime>),
-            ))
-            .execute(&mut *conn)?;
-    } else {
+        use crate::tournaments::deletions::{
+            Delete, Review, RoundResults, Surface,
+        };
+        let plan = RoundResults(&round).collect_deletions(&mut conn)?;
+        let review = Review {
+            deletion: false,
+
+            title: format!("Reopen {}", round.name),
+            action: format!(
+                "/tournaments/{tournament_id}/rounds/{round_id}/complete"
+            ),
+            cancel: format!(
+                "/tournaments/{tournament_id}/rounds/{}/results",
+                round.seq
+            ),
+            fields: vec![("completed", "false")],
+            snapshot_version: form.snapshot_version.as_deref(),
+
+            surface: if query.modal {
+                Surface::Modal
+            } else {
+                Surface::Page
+            },
+        };
+        if let Some(response) =
+            review.check(plan, &tournament, &user, &mut conn)?
+        {
+            return response;
+        }
+    } else if !round.completed {
         if round.draw_status != "released_full" {
             return result_controls(
                 &tournament_id,
@@ -225,6 +248,7 @@ pub async fn set_round_completed(
         // Enforce invariant: can only complete if all non-trainee judges have submitted ballots
         // and there are no conflicts.
         let draw = RoundDrawRepr::of_round(round.clone(), &mut *conn);
+        let mut validated = Vec::new();
         for debate in draw.debates {
             let ballots = debate.latest_ballots(&mut *conn);
             let non_trainee_judges: Vec<_> = debate
@@ -240,14 +264,24 @@ pub async fn set_round_completed(
                         .any(|b| b.metadata.judge_id == judge.judge_id)
                 });
 
-            if !all_non_trainees_submitted {
+            if non_trainee_judges.is_empty()
+                || !all_non_trainees_submitted
+                || non_trainee_judges
+                    .iter()
+                    .filter(|j| j.status == "C")
+                    .count()
+                    != 1
+                || ballots.iter().any(|ballot| !debate.matches_ballot(ballot))
+            {
                 return result_controls(
                     &tournament_id,
                     round.seq,
                     query,
                     user,
                     &mut conn,
-                    Some("Cannot mark round as complete: missing ballots."),
+                    Some(
+                        "Cannot complete: check the chair, voting judges, teams and ballots.",
+                    ),
                 );
             }
 
@@ -267,6 +301,7 @@ pub async fn set_round_completed(
                     Some("Cannot mark round as complete: conflicting ballots."),
                 );
             }
+            validated.push((debate, ballots));
         }
 
         diesel::update(rounds::table.find(&round.id))
@@ -292,24 +327,11 @@ pub async fn set_round_completed(
         )
         .execute(&mut *conn)?;
 
-        // Re-fetch and aggregate each debate's ballots.
-        // (The validation loop above consumed `draw.debates`.)
-        for debate_id in &debate_ids {
-            let debate_repr = DebateRepr::fetch(debate_id, &mut *conn);
-            let ballots = debate_repr.latest_ballots(&mut *conn);
-            if ballots.is_empty() {
-                continue;
-            }
-            aggregate_ballot_set(
-                &ballots,
-                &tournament,
-                &debate_repr,
-                &mut *conn,
-            );
+        for (debate, ballots) in validated {
+            aggregate_ballot_set(&ballots, &tournament, &debate, &mut *conn);
         }
+        refresh_saved_standings(&tournament_id, &mut *conn)?;
     }
-
-    refresh_saved_standings(&tournament_id, &mut *conn)?;
 
     after_edit(
         query,

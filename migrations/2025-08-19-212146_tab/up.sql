@@ -577,8 +577,8 @@ create table if not exists ballots (
     version integer not null check (version >= 0),
     change text,
     editor_id text references users(id),
-    check ((editor_id is null) = (change is null)),
-    check ((editor_id is null) = (version = 0)),
+    check ((change is null) = (version = 0)),
+    check ((editor_id is null) = (version = 0 or change is 'judge_resubmission')),
 
     unique (debate_id, version, judge_id)
 );

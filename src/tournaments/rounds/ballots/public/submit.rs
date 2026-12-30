@@ -276,7 +276,7 @@ pub async fn do_submit_ballot(
         .filter(ballots::tournament_id.eq(&tournament.id))
         .filter(ballots::judge_id.eq(&judge.id))
         .filter(ballots::debate_id.eq(&debate.id))
-        .order_by(ballots::submitted_at.desc())
+        .order_by(ballots::version.desc())
         .first::<BallotMetadata>(&mut *conn)
         .optional()
         .unwrap();
@@ -295,7 +295,7 @@ pub async fn do_submit_ballot(
         submitted_at: Utc::now().naive_utc(),
         motion_id: form.motion_id.clone(),
         version: 0, // Set later by builder based on prior_version
-        change: None,
+        change: has_prior_ballot.then(|| "judge_resubmission".to_string()),
         editor_id: None,
     };
 

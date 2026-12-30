@@ -293,7 +293,11 @@ pub async fn view_ballot_set_page(
                                                     "Submitted at " (ballot.ballot().submitted_at.format("%Y-%m-%d %H:%M:%S").to_string())
                                                     @if let Some(editor_id) = &ballot.metadata.editor_id {
                                                         @let editor_name = editor_names.get(editor_id).map(|s| s.as_str()).unwrap_or("unknown");
-                                                        " (edited by " (editor_name) ")"
+                                                        @if ballot.metadata.version == 0 {
+                                                            " (entered by " (editor_name) ")"
+                                                        } @else {
+                                                            " (edited by " (editor_name) ")"
+                                                        }
                                                     } @else if ballot.metadata.version > 0 {
                                                         " (resubmitted via judge’s private URL)"
                                                     }

@@ -337,7 +337,11 @@ pub async fn do_edit_ballot(
         submitted_at: Utc::now().naive_utc(),
         motion_id: form.motion_id.clone(),
         version: 0, // Set later by builder based on prior_version
-        change: Some("Admin override".to_string()),
+        change: Some(if has_prior_ballot {
+            "admin_override".to_string()
+        } else {
+            "admin_entry".to_string()
+        }),
         editor_id: Some(user.id.clone()),
     };
 

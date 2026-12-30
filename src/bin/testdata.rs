@@ -120,6 +120,7 @@ fn main() {
             tournaments::history_penalty.eq(0),
             tournaments::team_standings_metrics.eq(serde_json::to_string(&[
                 RankableTeamMetric::Wins,
+                RankableTeamMetric::TotalSpeakerScore,
                 RankableTeamMetric::NTimesAchieved(3),
                 RankableTeamMetric::NTimesAchieved(2),
                 RankableTeamMetric::NTimesAchieved(1),

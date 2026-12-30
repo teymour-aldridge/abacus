@@ -78,7 +78,7 @@ pub async fn admin_ballot_of_seq_overview(
                 @let total_ballots = ballot_sets.iter()
                     .map(|(_, ballots)| ballots.len()).sum::<usize>();
                 @let total_expected = ballot_sets.iter()
-                    .map(|(debate, _)| debate.judges_of_debate.len())
+                    .map(|(debate, _)| debate.judges_of_debate.iter().filter(|j| j.status != "T").count())
                     .sum::<usize>();
                 @let completion_rate = if total_expected > 0 {
                     (total_ballots as f64 / total_expected as f64 * 100.0) as i32
@@ -153,7 +153,7 @@ pub async fn admin_ballot_of_seq_overview(
                         }
                         tbody {
                             @for (debate, ballots) in ballot_sets.iter() {
-                                @let num_judges = debate.judges_of_debate.len();
+                                @let num_judges = debate.judges_of_debate.iter().filter(|j| j.status != "T").count();
                                 @let round = rounds.iter()
                                     .find(|r| r.id == debate.debate.round_id)
                                     .unwrap();
@@ -202,7 +202,7 @@ pub async fn admin_ballot_of_seq_overview(
                                     }
                                 } @else {
                                     @for (idx, judge_in_debate) in
-                                        debate.judges_of_debate.iter().enumerate() {
+                                        debate.judges_of_debate.iter().filter(|j| j.status != "T").enumerate() {
                                         tr class="border-bottom" {
                                             @let judge = &debate.judges[
                                                 &judge_in_debate.judge_id];

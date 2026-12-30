@@ -46,6 +46,7 @@ pub fn fields_of_single_ballot_form(
     tournament: &Tournament,
     round: &Round,
     debate: &DebateRepr,
+    judge_id: &str,
     existing: Option<&BallotForm>,
 ) -> impl Renderable {
     let requires_speaker_order = tournament.round_requires_speaker_order(round);
@@ -55,6 +56,7 @@ pub fn fields_of_single_ballot_form(
     let expected_version = existing.map(|e| e.expected_version).unwrap_or(0);
 
     maud! {
+        input type="hidden" name="snapshot_version" value=(debate.ballot_snapshot_version(judge_id));
         input type="hidden" name="expected_version" value=(expected_version);
 
         @if debate.motions.len() > 1 {

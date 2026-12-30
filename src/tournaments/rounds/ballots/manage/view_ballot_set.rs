@@ -36,6 +36,7 @@ pub async fn view_ballot_set_page(
         .judges
         .clone()
         .into_iter()
+        .filter(|judge| debate.voting_judge(&judge.0))
         .filter(|judge| {
             ballots
                 .iter()

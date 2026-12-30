@@ -50,6 +50,7 @@ pub struct BallotForm {
     #[serde(default)]
     pub teams: Vec<BallotFormSingleTeamEntry>,
     pub motion_id: String,
+    pub snapshot_version: String,
     #[serde(default)]
     pub expected_version: i64,
 }
@@ -134,6 +135,8 @@ impl BallotForm {
         Self {
             teams,
             motion_id: repr.metadata.motion_id.clone(),
+            snapshot_version: debate
+                .ballot_snapshot_version(&repr.metadata.judge_id),
             expected_version: repr.metadata.version + 1,
         }
     }
@@ -211,6 +214,12 @@ pub async fn edit_ballot_page(
     let round =
         Round::fetch(&tournament_id, &debate_repr.debate.round_id, &mut *conn)?;
 
+    if round.completed || round.results_published_at.is_some() {
+        return locked_round_page(query, &tournament, user, &round);
+    }
+    if !debate_repr.voting_judge(&judge_id) {
+        return err_not_found();
+    }
     if debate_repr.motions.is_empty() {
         return crate::util_resp::bad_request(maud! { div class="alert alert-warning" { "Ballot entry is unavailable until a motion is available for this debate." } }.render());
     }
@@ -267,7 +276,13 @@ fn render_edit(
         tournament.id, debate.debate.id, judge_id
     );
     let modal_action = format!("{action}?modal=true");
-    let fields = fields_of_single_ballot_form(&tournament, round, debate, form);
+    let fields = fields_of_single_ballot_form(
+        &tournament,
+        round,
+        debate,
+        judge_id,
+        form,
+    );
     form_page(
         query,
         "Edit ballot",
@@ -287,6 +302,31 @@ fn render_edit(
     )
 }
 
+fn locked_round_page(
+    query: ModalQuery,
+    tournament: &Tournament,
+    user: User<true>,
+    round: &Round,
+) -> StandardResponse {
+    let url = format!(
+        "/tournaments/{}/rounds/{}/results/manage",
+        tournament.id, round.seq
+    );
+    let url = url.as_str();
+    form_page(
+        query,
+        "Round locked",
+        url,
+        tournament,
+        user,
+        maud! {
+            p { "Reopen the round before editing ballots." }
+            a class="btn btn-primary" href=(url) { "Review result controls" }
+        },
+        false,
+    )
+}
+
 pub async fn do_edit_ballot(
     Path((tournament_id, debate_id, judge_id)): Path<(String, String, String)>,
     user: User<true>,
@@ -302,6 +342,12 @@ pub async fn do_edit_ballot(
     let round =
         Round::fetch(&tournament_id, &debate_repr.debate.round_id, &mut *conn)?;
 
+    if round.completed || round.results_published_at.is_some() {
+        return locked_round_page(query, &tournament, user, &round);
+    }
+    if !debate_repr.voting_judge(&judge_id) {
+        return err_not_found();
+    }
     if debate_repr.motions.is_empty() {
         return crate::util_resp::bad_request(maud! { div class="alert alert-warning" { "Ballot entry is unavailable until a motion is available for this debate." } }.render());
     }
@@ -314,6 +360,12 @@ pub async fn do_edit_ballot(
         return err_not_found();
     }
 
+    if form.snapshot_version != debate_repr.ballot_snapshot_version(&judge_id) {
+        return crate::util_resp::bad_request(
+            maud! { "The draw changed. Reload the ballot before editing." }
+                .render(),
+        );
+    }
     let prior = debate_repr
         .latest_ballots(&mut *conn)
         .into_iter()

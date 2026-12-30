@@ -1,3 +1,4 @@
+use crate::tournaments::deletions::{Delete, DeleteForm};
 use crate::{
     auth::User,
     schema::{
@@ -20,6 +21,7 @@ use axum::{
 use diesel::prelude::*;
 use hypertext::prelude::*;
 use serde::Deserialize;
+use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ParticipantType {
@@ -57,6 +59,8 @@ pub struct AddConstraintForm {
 
 #[derive(Deserialize)]
 pub struct RemoveConstraintForm {
+    #[serde(flatten)]
+    deletion: DeleteForm,
     category_id: String,
 }
 
@@ -620,34 +624,72 @@ pub async fn remove_constraint(
 
     let tournament = Tournament::fetch(&tid, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
-    require_resources(
-        ptype,
-        &tid,
-        &participant_id,
-        &form.category_id,
-        &mut *conn,
-    )?;
+    let category = room_categories::table
+        .find(&form.category_id)
+        .filter(room_categories::tournament_id.eq(&tid))
+        .select(room_categories::private_name)
+        .first::<String>(&mut *conn)?;
+    let (name, prefs, mut plan) = match ptype {
+        ParticipantType::Speaker => {
+            use speaker_room_constraints as c;
+            let name = speakers::table
+                .find(&participant_id)
+                .filter(speakers::tournament_id.eq(&tid))
+                .select(speakers::name)
+                .first::<String>(&mut *conn)?;
+            let prefs = c::table
+                .filter(c::tournament_id.eq(&tid))
+                .filter(c::speaker_id.eq(&participant_id))
+                .order((c::pref, c::id))
+                .load::<SpeakerRoomConstraint>(&mut *conn)?;
+            let deletes = prefs
+                .iter()
+                .find(|p| p.category_id == form.category_id)
+                .ok_or(FailureResponse::NotFound(()))?
+                .collect_deletions(&mut conn)?;
+            (name, json!(prefs), deletes)
+        }
+        ParticipantType::Judge => {
+            use judge_room_constraints as c;
+            let name = judges::table
+                .find(&participant_id)
+                .filter(judges::tournament_id.eq(&tid))
+                .select(judges::name)
+                .first::<String>(&mut *conn)?;
+            let prefs = c::table
+                .filter(c::tournament_id.eq(&tid))
+                .filter(c::judge_id.eq(&participant_id))
+                .order((c::pref, c::id))
+                .load::<JudgeRoomConstraint>(&mut *conn)?;
+            let deletes = prefs
+                .iter()
+                .find(|p| p.category_id == form.category_id)
+                .ok_or(FailureResponse::NotFound(()))?
+                .collect_deletions(&mut conn)?;
+            (name, json!(prefs), deletes)
+        }
+    };
+    plan.inputs.insert("preferences".into(), prefs);
+    plan.effects.push(
+        "Remove this preference and renumber the remaining preferences.".into(),
+    );
+    let action = format!(
+        "/tournaments/{tid}/participants/{participant_type}/{participant_id}/constraints/remove"
+    );
+    let mut review = form.deletion.review(
+        format!("Remove {category} from {name}’s room preferences"),
+        action,
+        format!("/tournaments/{tid}/participants"),
+        query.modal,
+    );
+    review.fields.push(("category_id", &form.category_id));
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
 
     conn.transaction(|conn| {
         match ptype {
             ParticipantType::Speaker => {
-                diesel::delete(
-                    speaker_room_constraints::table
-                        .filter(
-                            speaker_room_constraints::tournament_id.eq(&tid),
-                        )
-                        .filter(
-                            speaker_room_constraints::speaker_id
-                                .eq(&participant_id),
-                        )
-                        .filter(
-                            speaker_room_constraints::category_id
-                                .eq(&form.category_id),
-                        ),
-                )
-                .execute(conn)?;
-
-                // Renumber remaining constraints
                 let constraints = speaker_room_constraints::table
                     .filter(speaker_room_constraints::tournament_id.eq(&tid))
                     .filter(
@@ -665,21 +707,6 @@ pub async fn remove_constraint(
                 }
             }
             ParticipantType::Judge => {
-                diesel::delete(
-                    judge_room_constraints::table
-                        .filter(judge_room_constraints::tournament_id.eq(&tid))
-                        .filter(
-                            judge_room_constraints::judge_id
-                                .eq(&participant_id),
-                        )
-                        .filter(
-                            judge_room_constraints::category_id
-                                .eq(&form.category_id),
-                        ),
-                )
-                .execute(conn)?;
-
-                // Renumber remaining constraints
                 let constraints = judge_room_constraints::table
                     .filter(judge_room_constraints::tournament_id.eq(&tid))
                     .filter(

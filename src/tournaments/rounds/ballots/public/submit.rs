@@ -89,6 +89,7 @@ pub async fn submit_ballot_page(
         &tournament,
         &round,
         &debate_repr,
+        &judge.id,
         existing_form.as_ref(),
     );
 
@@ -127,7 +128,7 @@ fn check_round_not_completed(
     tournament: &Tournament,
     round: &Round,
 ) -> Result<(), FailureResponse> {
-    if round.completed {
+    if round.completed || round.results_published_at.is_some() {
         let current_rounds = Round::current_rounds(tournament_id, conn)
             .into_iter()
             .filter(|r| r.draw_status == "released_full")
@@ -272,6 +273,12 @@ pub async fn do_submit_ballot(
         return bad_request(maud! { div class="alert alert-danger" { "Choose a published motion for this debate." } }.render());
     }
 
+    if form.snapshot_version != debate_repr.ballot_snapshot_version(&judge.id) {
+        return bad_request(
+            maud! { "The draw changed. Reload your ballot before submitting." }
+                .render(),
+        );
+    }
     let prior = ballots::table
         .filter(ballots::tournament_id.eq(&tournament.id))
         .filter(ballots::judge_id.eq(&judge.id))
@@ -281,6 +288,9 @@ pub async fn do_submit_ballot(
         .optional()
         .unwrap();
 
+    if prior.is_some() {
+        return bad_request(maud! { "A ballot already exists. Ask an organiser to correct it." }.render());
+    }
     let expected_version = form.expected_version;
     let prior_version = prior.as_ref().map(|b| b.version).unwrap_or(0);
     let has_prior_ballot = prior.is_some();
@@ -318,6 +328,7 @@ pub async fn do_submit_ballot(
                 &tournament,
                 &round,
                 &debate_repr,
+                &judge.id,
                 Some(&form),
             );
             return bad_request(Page::new().user_opt(user).tournament(tournament.clone())
@@ -354,6 +365,7 @@ fn debate_of_judge_in_round(
         .filter(diesel::dsl::exists(
             judges_of_debate::table
                 .filter(judges_of_debate::judge_id.eq(judge_id))
+                .filter(judges_of_debate::status.ne("T"))
                 .filter(judges_of_debate::debate_id.eq(debates::id)),
         ))
         .select(debates::all_columns)

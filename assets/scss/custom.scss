@@ -1464,6 +1464,29 @@ input::placeholder {
     overflow-wrap: anywhere;
 }
 
+.deletion-group > summary.deletion-pill {
+    display: list-item;
+    list-style-position: inside;
+    width: fit-content;
+    cursor: pointer;
+}
+
+.deletion-group > ul {
+    overflow-wrap: anywhere;
+}
+
+.deletion-pill {
+    display: inline-block;
+    max-width: 100%;
+    padding: 0.3rem 0.85rem;
+    border: 1px solid #f6c6d2;
+    border-radius: 1.25rem;
+    background-color: #ffe9ef;
+    color: #76253f;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
 @media (max-width: 800px) {
     .private-urls-table {
         min-width: 58rem;

@@ -17,10 +17,13 @@ use crate::{
     tournaments::{
         Tournament,
         config::EliminationDrawAlgorithm,
+        deletions::{Delete, Review, Surface},
         rounds::{
             Round,
+            draws::RoundDrawRepr,
             draws::manage::drawalgs::{self, MakeDrawError, do_draw},
         },
+        standings::compute::refresh_saved_standings,
     },
     util_resp::{
         StandardResponse, bad_request, err_not_found, see_other_ok, success,
@@ -29,7 +32,6 @@ use crate::{
 
 #[derive(Deserialize)]
 pub struct DrawCreateQuery {
-    force: Option<bool>,
     #[serde(default)]
     modal: bool,
 }
@@ -37,6 +39,7 @@ pub struct DrawCreateQuery {
 #[derive(Default, Deserialize)]
 struct DrawCreateForm {
     elimination_draw_algorithm: Option<EliminationDrawAlgorithm>,
+    snapshot_version: Option<String>,
 }
 
 fn algorithm_picker(
@@ -79,10 +82,14 @@ fn generation_form<'a>(
         EliminationDrawAlgorithm::parse(&tournament.elimination_draw_algorithm)
             .unwrap_or_default();
     let action = format!(
-        "/tournaments/{tournament_id}/rounds/{}/draws/create?force={}&modal={modal}",
-        round.id,
-        round.draw_status != "none"
+        "/tournaments/{tournament_id}/rounds/{}/draws/create?modal={modal}",
+        round.id
     );
+    let button = if round.draw_status == "none" {
+        "Generate draw"
+    } else {
+        "Review draw replacement"
+    };
     maud! {
         @if let Some(error) = error { div class="alert alert-danger" role="alert" { (error) } }
         @if round.is_elim() {
@@ -97,18 +104,18 @@ fn generation_form<'a>(
         }
         @if round.draw_status != "none" {
             div class="alert alert-warning" role="alert" {
-                "A draw already exists. Generating a new draw will delete the existing draw."
+                "A draw already exists. Review what will be deleted before replacing it."
             }
         }
         @if modal {
             form method="post" action=(&action) hx-post=(&action) hx-target="#ui-modal" hx-swap="innerHTML" {
                 (algorithm_picker(selected, opening_elimination))
-                button type="submit" class="btn btn-primary" { "Generate draw" }
+                button type="submit" class="btn btn-primary" { (button) }
             }
         } @else {
             form method="post" action=(&action) {
                 (algorithm_picker(selected, opening_elimination))
-                button type="submit" class="btn btn-primary" { "Generate draw" }
+                button type="submit" class="btn btn-primary" { (button) }
             }
         }
     }
@@ -180,7 +187,7 @@ pub async fn do_generate_draw(
     let pool: DbPool = pool.clone();
     let round_id_clone = round_id.to_string();
     let tournament_id_clone = tournament_id.to_string();
-    let force = query.force.unwrap_or(false);
+    let reviewer = user.clone();
     // Preserve support for legacy empty-body POSTs as well as HTML forms.
     // Unlike an optional Form extractor, malformed choices are not ignored.
     let form = serde_urlencoded::from_bytes::<DrawCreateForm>(&body);
@@ -189,6 +196,7 @@ pub async fn do_generate_draw(
         Success(Tournament, Round),
         DrawError(MakeDrawError, Tournament, Round),
         AuthError(StandardResponse),
+        Review(StandardResponse),
         PriorIncompleteRoundError(Round, Tournament),
     }
 
@@ -261,17 +269,7 @@ pub async fn do_generate_draw(
                 algorithm.as_str().to_string();
         }
 
-        if round.draw_status != "none" && !force {
-            return DrawResult::DrawError(
-                MakeDrawError::InvalidConfiguration(
-                    "a draw already exists for this round".to_string(),
-                ),
-                tournament,
-                round,
-            );
-        }
-
-        if round.completed {
+        if round.completed || round.results_published_at.is_some() {
             return DrawResult::DrawError(
                 MakeDrawError::InvalidConfiguration(
                     "completed rounds cannot have their draw regenerated"
@@ -288,16 +286,72 @@ pub async fn do_generate_draw(
             return DrawResult::PriorIncompleteRoundError(round, tournament);
         }
 
+        let review = || Review {
+            deletion: false,
+
+            title: format!("Regenerate draw for {}", round.name),
+            action: format!(
+                "/tournaments/{}/rounds/{}/draws/create?modal={}",
+                tournament.id, round.id, query.modal
+            ),
+            cancel: format!(
+                "/tournaments/{}/rounds/{}/draw",
+                tournament.id, round.seq
+            ),
+            fields: form
+                .elimination_draw_algorithm
+                .map(|a| ("elimination_draw_algorithm", a.as_str()))
+                .into_iter()
+                .collect(),
+            snapshot_version: form.snapshot_version.as_deref(),
+            surface: if query.modal {
+                Surface::Modal
+            } else {
+                Surface::Page
+            },
+        };
+        let collect = |db: &mut SqliteConnection| {
+            let current = Round::fetch(&tournament.id, &round.id, db)?;
+            let draw = RoundDrawRepr::of_round(current, db);
+            let mut plan = draw.collect_deletions(db)?;
+            let replacing =
+                !draw.debates.is_empty() || draw.round.draw_status != "none";
+            if replacing {
+                plan.effects.push(
+                    "The replacement draw will be saved as a draft.".into(),
+                );
+            }
+            Ok::<_, crate::util_resp::FailureResponse>((plan, replacing))
+        };
+        let preview = conn.transaction(|db| {
+            let (mut plan, _) = collect(db)?;
+            review().preview(&mut plan, &tournament, &reviewer, db)
+        });
+        match preview {
+            Ok(Some(response)) => return DrawResult::Review(response),
+            Err(error) => return DrawResult::AuthError(Err(error)),
+            Ok(None) => {}
+        }
         let draw_result = do_draw(
             tournament.clone(),
             &round,
             Box::new(drawalgs::general::make_inround_draw),
-            &mut conn,
-            force,
+            &mut *conn,
+            |db| {
+                tournament.check_user_is_superuser(&reviewer.id, db)?;
+                let (plan, replacing) = collect(db)?;
+                let response =
+                    review().check(plan, &tournament, &reviewer, db)?;
+                if replacing && response.is_none() {
+                    refresh_saved_standings(&tournament.id, db)?;
+                }
+                Ok(response)
+            },
         );
 
         match draw_result {
-            Ok(()) => DrawResult::Success(tournament, round),
+            Ok(None) => DrawResult::Success(tournament, round),
+            Ok(Some(response)) => DrawResult::Review(response),
             Err(e) => DrawResult::DrawError(e, tournament, round),
         }
     })
@@ -320,7 +374,9 @@ pub async fn do_generate_draw(
                 see_other_ok(Redirect::to(&path))
             }
         }
-        DrawResult::AuthError(response) => response,
+        DrawResult::Review(response) | DrawResult::AuthError(response) => {
+            response
+        }
         DrawResult::DrawError(error, tournament, round) => {
             let mut conn = pool.get().map_err(|_| {
                 crate::util_resp::FailureResponse::ServerError(())

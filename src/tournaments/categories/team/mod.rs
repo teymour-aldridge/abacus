@@ -1,6 +1,6 @@
 use diesel::prelude::Queryable;
 
-#[derive(Queryable, Clone, Debug)]
+#[derive(Queryable, Clone, Debug, serde::Serialize)]
 pub struct BreakCategory {
     pub id: String,
     pub tournament_id: String,

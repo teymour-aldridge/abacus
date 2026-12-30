@@ -5,6 +5,7 @@ use std::{collections::HashSet, fmt::Write};
 use super::clashes::{
     AllocationClashes, AllocationWarning, Relation, WarningKind,
 };
+use crate::tournaments::deletions::{Delete, DeletionSet, Review, Surface};
 
 use axum::{
     Extension,
@@ -42,7 +43,6 @@ use crate::{
                 Debate, DebateRepr, DebateTeam, RoundDrawRepr, update_pullups,
             },
         },
-        standings::compute::refresh_saved_standings,
     },
     util_resp::{
         StandardResponse, bad_request, err_not_found, see_other_ok, success,
@@ -286,9 +286,7 @@ impl<'a> DrawAllocatorState<'a> {
                 None => DrawLocation::Unallocated,
             };
 
-            let Some(source) =
-                draw_loc_occ_from_repr(participants, reprs, location)
-            else {
+            let Some(source) = draw_loc_occ_from_repr(reprs, location) else {
                 return Self::Allocation;
             };
 
@@ -510,7 +508,7 @@ impl Renderable for DrawAllocatorPage<'_> {
                                         dest: MoveJudgeDestination {
                                             target: DrawLocOcc {
                                                 location: DrawLocation::Unallocated,
-                                                panel_snapshot: panel_snapshot_for_unallocated_from_repr(self.participants, self.reprs),
+                                                panel_snapshot: unallocated_snapshot(),
                                             },
                                             role: Role::Panelist,
                                         },
@@ -952,7 +950,10 @@ fn validate_round_ids(
     Ok(())
 }
 
-fn edit_path(tournament: &Tournament, round_ids: &[String]) -> String {
+pub(in crate::tournaments) fn edit_path(
+    tournament: &Tournament,
+    round_ids: &[String],
+) -> String {
     edit_path_for_tournament_id(&tournament.id, round_ids)
 }
 
@@ -1057,22 +1058,11 @@ fn panel_snapshot_for_debate(debate: &DebateRepr) -> String {
     panel_snapshot("debate", Some(&debate.debate.id), rows)
 }
 
-fn panel_snapshot_for_unallocated_from_repr(
-    participants: &TournamentParticipants,
-    reprs: &[RoundDrawRepr],
-) -> String {
-    let allocated = allocated_judge_ids(reprs);
-    let rows = participants
-        .judges
-        .values()
-        .filter(|judge| !allocated.contains(&judge.id))
-        .map(|judge| (judge.id.clone(), "U".to_string()))
-        .collect_vec();
-    panel_snapshot("unallocated", None, rows)
+fn unallocated_snapshot() -> String {
+    "unallocated".to_owned()
 }
 
 fn draw_loc_occ_from_repr<'a>(
-    participants: &TournamentParticipants,
     reprs: &'a [RoundDrawRepr],
     location: DrawLocation<'a>,
 ) -> Option<DrawLocOcc<'a>> {
@@ -1082,9 +1072,7 @@ fn draw_loc_occ_from_repr<'a>(
             .flat_map(|repr| &repr.debates)
             .find(|debate| debate.debate.id == debate_id)
             .map(panel_snapshot_for_debate)?,
-        DrawLocation::Unallocated => {
-            panel_snapshot_for_unallocated_from_repr(participants, reprs)
-        }
+        DrawLocation::Unallocated => unallocated_snapshot(),
     };
 
     Some(DrawLocOcc {
@@ -1141,33 +1129,6 @@ fn panel_snapshot_for_debate_id(
         .select((judges_of_debate::judge_id, judges_of_debate::status))
         .load::<(String, String)>(conn)?;
     Ok(panel_snapshot("debate", Some(debate_id), rows))
-}
-
-fn panel_snapshot_for_unallocated(
-    tournament_id: &str,
-    round_seq: i64,
-    conn: &mut impl LoadConnection<Backend = Sqlite>,
-) -> Result<String, diesel::result::Error> {
-    let allocated_ids = judges_of_debate::table
-        .inner_join(
-            debates::table.on(debates::id.eq(judges_of_debate::debate_id)),
-        )
-        .inner_join(rounds::table.on(rounds::id.eq(debates::round_id)))
-        .filter(rounds::tournament_id.eq(tournament_id))
-        .filter(rounds::seq.eq(round_seq))
-        .select(judges_of_debate::judge_id)
-        .load::<String>(conn)?
-        .into_iter()
-        .collect::<HashSet<_>>();
-    let rows = judges::table
-        .filter(judges::tournament_id.eq(tournament_id))
-        .select(judges::id)
-        .load::<String>(conn)?
-        .into_iter()
-        .filter(|judge_id| !allocated_ids.contains(judge_id))
-        .map(|judge_id| (judge_id, "U".to_string()))
-        .collect_vec();
-    Ok(panel_snapshot("unallocated", None, rows))
 }
 
 fn debate_round_seq(
@@ -1525,6 +1486,14 @@ impl std::fmt::Display for Role {
 }
 
 impl Role {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Chair => "Chair",
+            Self::Panelist => "Panelist",
+            Self::Trainee => "Trainee",
+        }
+    }
+
     pub fn of_str(item: &str) -> Result<Self, String> {
         match item {
             "C" => Ok(Role::Chair),
@@ -1544,6 +1513,8 @@ pub struct DrawMutationQuery {
 
 #[derive(Deserialize, Debug)]
 pub struct MoveJudgeForm {
+    snapshot_version: Option<String>,
+
     judge_id: String,
     to_debate_id: Option<String>,
     role: String,
@@ -1651,87 +1622,114 @@ pub async fn move_judge(
         }))
     };
 
-    let transaction_result = conn.transaction(|conn| {
-        let current_source_debate_id = current_debate_for_judge_in_seq(
-            &judge.id,
-            &tournament.id,
-            affected_round_seq,
-            conn,
-        )?;
-
-        let current_source_panel =
-            if let Some(debate_id) = current_source_debate_id.as_deref() {
-                panel_snapshot_for_debate_id(debate_id, conn)?
-            } else {
-                panel_snapshot_for_unallocated(
-                    &tournament.id,
-                    affected_round_seq,
-                    conn,
-                )?
-            };
-
-        let current_target_panel = if let Some(debate_id) = to_debate_id {
-            panel_snapshot_for_debate_id(debate_id, conn)?
-        } else {
-            panel_snapshot_for_unallocated(
-                &tournament.id,
-                affected_round_seq,
-                conn,
-            )?
+    let current = current_debate_for_judge_in_seq(
+        &judge.id,
+        &tournament.id,
+        affected_round_seq,
+        &mut *conn,
+    )?;
+    let source = current.as_deref();
+    let mut snapshot = |id: Option<&str>| match id {
+        Some(id) => panel_snapshot_for_debate_id(id, &mut *conn),
+        None => Ok(unallocated_snapshot()),
+    };
+    let key = panel_change_key(&snapshot(source)?, &snapshot(to_debate_id)?);
+    if form.snapshot_version.is_none()
+        && (source != submitted_source_debate_id
+            || form.change_key.as_deref() != Some(key.as_str()))
+    {
+        return conflict_redirect();
+    }
+    let role = Role::of_str(&form.role)
+        .map_err(crate::util_resp::bad_request_from_string)?;
+    let ids = [source, to_debate_id].into_iter().flatten().collect_vec();
+    if ids.is_empty() {
+        return bad_request(maud! { "Conflicting change: judge is already unallocated. Nothing was applied." }.render());
+    }
+    let label = |id: Option<&str>,
+                 db: &mut diesel::SqliteConnection|
+     -> QueryResult<String> {
+        let Some(id) = id else {
+            return Ok("unallocated".into());
         };
-
-        if form.change_key.as_deref().filter(|s| !s.is_empty())
-            != Some(
-                panel_change_key(&current_source_panel, &current_target_panel)
-                    .as_str(),
-            )
+        let (round, number) = debates::table
+            .inner_join(rounds::table)
+            .filter(debates::id.eq(id))
+            .select((rounds::name, debates::number))
+            .first::<(String, i64)>(db)?;
+        Ok(format!("{round} debate {number}"))
+    };
+    let mut plan = DeletionSet::default();
+    if let Some(debate) = source {
+        let assignment = judges_of_debate::table
+            .filter(judges_of_debate::judge_id.eq(&judge.id))
+            .filter(judges_of_debate::debate_id.eq(debate))
+            .filter(judges_of_debate::tournament_id.eq(&tournament.id))
+            .first::<crate::tournaments::participants::DebateJudge>(
+                &mut *conn,
+            )?;
+        if source == to_debate_id
+            && (assignment.status == "T") == (role == Role::Trainee)
         {
-            return Err(diesel::result::Error::RollbackTransaction);
+            plan.merge(DeletionSet::for_assignment(
+                &tournament.id,
+                debate,
+                Some(&judge.id),
+                false,
+                &mut conn,
+            )?);
+            plan.remove_panel_member(&assignment);
+        } else {
+            plan.merge(assignment.collect_deletions(&mut conn)?);
         }
+    }
+    if let Some(target) = to_debate_id
+        && source != to_debate_id
+    {
+        plan.merge(DeletionSet::for_assignment(
+            &tournament.id,
+            target,
+            Some(&judge.id),
+            true,
+            &mut conn,
+        )?);
+    }
+    let review = Review {
+        deletion: false,
 
-        diesel::delete(
-            judges_of_debate::table.filter(
-                judges_of_debate::judge_id.eq(&judge.id).and(
-                    judges_of_debate::debate_id.eq_any(
-                        debates::table
-                            .inner_join(
-                                rounds::table
-                                    .on(rounds::id.eq(debates::round_id)),
-                            )
-                            .filter(rounds::tournament_id.eq(&tournament.id))
-                            .filter(rounds::seq.eq(affected_round_seq))
-                            .select(debates::id),
-                    ),
-                ),
-            ),
-        )
-        .execute(conn)?;
+        title: format!(
+            "Move judge {} from {} to {} ({})",
+            judge.name,
+            label(source, &mut conn)?,
+            label(to_debate_id, &mut conn)?,
+            role.label()
+        ),
+        action: format!("/tournaments/{tournament_id}/rounds/draws/edit/move"),
+        cancel: edit_path(&tournament, &round_ids),
+        fields: vec![
+            ("judge_id", &judge.id),
+            ("from_debate_id", source.unwrap_or("")),
+            ("to_debate_id", to_debate_id.unwrap_or("")),
+            ("role", &form.role),
+            ("change_key", &key),
+        ],
+        snapshot_version: form.snapshot_version.as_deref(),
 
+        surface: if query.partial {
+            Surface::Allocator
+        } else {
+            Surface::Page
+        },
+    };
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
+    let transaction_result = conn.transaction(|conn| {
         if let Some(to_debate_id) = to_debate_id {
-            let debate = match debates::table
-                .filter(
-                    debates::id
-                        .eq(to_debate_id)
-                        .and(debates::tournament_id.eq(&tournament.id)),
-                )
-                .first::<Debate>(conn)
-                .optional()?
-            {
-                Some(d) => d,
-                None => {
-                    return Err(diesel::result::Error::NotFound);
-                }
-            };
-
-            let role = match Role::of_str(&form.role) {
-                Ok(role) => role,
-                Err(e) => {
-                    return Err(diesel::result::Error::QueryBuilderError(
-                        e.into(),
-                    ));
-                }
-            };
-
+            let debate = debates::table
+                .find(to_debate_id)
+                .filter(debates::tournament_id.eq(&tournament.id))
+                .first::<Debate>(conn)?;
             if role == Role::Chair {
                 diesel::update(
                     judges_of_debate::table.filter(
@@ -1759,9 +1757,6 @@ pub async fn move_judge(
 
     match transaction_result {
         Ok(()) => {}
-        Err(diesel::result::Error::RollbackTransaction) => {
-            return conflict_redirect();
-        }
         Err(diesel::result::Error::NotFound) => {
             return bad_request(maud! { "Debate not found" }.render());
         }
@@ -1770,6 +1765,7 @@ pub async fn move_judge(
         }
     }
 
+    DeletionSet::refresh(&ids, &tournament, &mut conn)?;
     for round_id in &round_ids {
         let _ = tx.send(Msg {
             tournament: tournament.clone(),
@@ -1917,6 +1913,8 @@ pub async fn move_room(
 
 #[derive(Deserialize)]
 pub struct ChangeRoleForm {
+    snapshot_version: Option<String>,
+
     judge_id: String,
     debate_id: String,
     role: String,
@@ -1949,6 +1947,51 @@ pub async fn change_judge_role(
     let role = Role::of_str(&form.role)
         .map_err(crate::util_resp::bad_request_from_string)?;
 
+    let ids = [debate.id.as_str()];
+    let name = judges::table
+        .find(&form.judge_id)
+        .filter(judges::tournament_id.eq(&tournament_id))
+        .select(judges::name)
+        .first::<String>(&mut *conn)?;
+    let assignment = judges_of_debate::table
+        .filter(judges_of_debate::judge_id.eq(&form.judge_id))
+        .filter(judges_of_debate::debate_id.eq(&debate.id))
+        .filter(judges_of_debate::tournament_id.eq(&tournament.id))
+        .first::<crate::tournaments::participants::DebateJudge>(&mut *conn)?;
+    let invalidate_ballots =
+        (assignment.status == "T") != (role == Role::Trainee);
+    let plan = DeletionSet::for_assignment(
+        &tournament.id,
+        &debate.id,
+        Some(&form.judge_id),
+        invalidate_ballots,
+        &mut conn,
+    )?;
+    let mut fields: Vec<(&str, &str)> =
+        round_ids.iter().map(|r| ("rounds", r.as_str())).collect();
+    fields.extend([
+        ("judge_id", form.judge_id.as_str()),
+        ("debate_id", debate.id.as_str()),
+        ("role", form.role.as_str()),
+    ]);
+    let review = Review {
+        deletion: false,
+
+        title: format!(
+            "Change judge role for {name} to {} in debate {}",
+            role.label(),
+            debate.number
+        ),
+        action: format!("/tournaments/{tournament_id}/rounds/draws/edit/role"),
+        cancel: edit_path(&tournament, &round_ids),
+        fields,
+        snapshot_version: form.snapshot_version.as_deref(),
+
+        surface: Surface::Page,
+    };
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
     conn.transaction::<_, diesel::result::Error, _>(|conn| {
         let assignment_id = judges_of_debate::table
             .inner_join(judges::table)
@@ -1984,6 +2027,7 @@ pub async fn change_judge_role(
         Ok(())
     })?;
 
+    DeletionSet::refresh(&ids, &tournament, &mut conn)?;
     for round_id in &round_ids {
         let _ = tx.send(Msg {
             tournament: tournament.clone(),
@@ -1999,6 +2043,8 @@ pub async fn change_judge_role(
 
 #[derive(Deserialize, Debug)]
 pub struct MoveTeamForm {
+    snapshot_version: Option<String>,
+
     team1_id: String,
     team2_id: String,
     rounds: Vec<String>,
@@ -2018,58 +2064,90 @@ pub async fn move_team(
     let round_ids = form.rounds;
     validate_round_ids(&tournament.id, &round_ids, &mut *conn)?;
 
+    if form.team1_id == form.team2_id {
+        return bad_request(maud! { "Select two different teams." }.render());
+    }
+    let mut resolve =
+        |id: &str| -> Result<_, crate::util_resp::FailureResponse> {
+            use crate::schema::{institutions, teams};
+            let mut matches = teams_of_debate::table
+                .inner_join(debates::table)
+                .inner_join(teams::table.left_join(institutions::table))
+                .filter(teams_of_debate::team_id.eq(id))
+                .filter(teams_of_debate::tournament_id.eq(&tournament.id))
+                .filter(teams::tournament_id.eq(&tournament.id))
+                .filter(debates::tournament_id.eq(&tournament.id))
+                .filter(debates::round_id.eq_any(&round_ids))
+                .select((
+                    teams_of_debate::all_columns,
+                    teams::name,
+                    institutions::code.nullable(),
+                    debates::number,
+                ))
+                .load::<(DebateTeam, String, Option<String>, i64)>(
+                    &mut *conn,
+                )?;
+            if matches.len() != 1 {
+                return Err(crate::util_resp::bad_request_from_string(
+                    "Expected one draw slot per team.".into(),
+                ));
+            }
+            let (slot, name, code, number) = matches.pop().unwrap();
+            let name = match code {
+                Some(code) => format!("{code} {name}"),
+                None => name,
+            };
+            Ok((slot, name, number))
+        };
+    let (team1_debate_team, first, a) = resolve(&form.team1_id)?;
+    let (team2_debate_team, second, b) = resolve(&form.team2_id)?;
+    let ids = [
+        team1_debate_team.debate_id.as_str(),
+        team2_debate_team.debate_id.as_str(),
+    ];
+    let mut plan = team1_debate_team.collect_deletions(&mut conn)?;
+    plan.merge(team2_debate_team.collect_deletions(&mut conn)?);
+
+    let mut fields: Vec<(&str, &str)> =
+        round_ids.iter().map(|r| ("rounds", r.as_str())).collect();
+    fields.extend([
+        ("team1_id", form.team1_id.as_str()),
+        ("team2_id", form.team2_id.as_str()),
+    ]);
+    let review = Review {
+        deletion: false,
+
+        title: format!(
+            "Swap teams {first} (debate {a}) and {second} (debate {b})"
+        ),
+        action: format!(
+            "/tournaments/{tournament_id}/rounds/draws/edit/move_team"
+        ),
+        cancel: edit_path(&tournament, &round_ids),
+        fields,
+        snapshot_version: form.snapshot_version.as_deref(),
+
+        surface: if query.partial {
+            Surface::Allocator
+        } else {
+            Surface::Page
+        },
+    };
+    if let Some(response) = review.check(plan, &tournament, &user, &mut conn)? {
+        return response;
+    }
     let transaction_result = conn.transaction(|conn| {
-        let team1_debate_team = teams_of_debate::table
-            .filter(teams_of_debate::team_id.eq(&form.team1_id))
-            .filter(teams_of_debate::tournament_id.eq(&tournament.id))
-            .filter(
-                teams_of_debate::debate_id.eq_any(
-                    debates::table
-                        .filter(debates::tournament_id.eq(&tournament.id))
-                        .filter(debates::round_id.eq_any(&round_ids))
-                        .select(debates::id),
-                ),
-            )
-            .first::<DebateTeam>(conn)?;
-
-        let team2_debate_team = teams_of_debate::table
-            .filter(teams_of_debate::team_id.eq(&form.team2_id))
-            .filter(teams_of_debate::tournament_id.eq(&tournament.id))
-            .filter(
-                teams_of_debate::debate_id.eq_any(
-                    debates::table
-                        .filter(debates::tournament_id.eq(&tournament.id))
-                        .filter(debates::round_id.eq_any(&round_ids))
-                        .select(debates::id),
-                ),
-            )
-            .first::<DebateTeam>(conn)?;
-
         let temp_debate_id = team1_debate_team.debate_id.clone();
-        let temp_side = team1_debate_team.side;
-        let temp_seq = team1_debate_team.seq;
-
-        diesel::update(
-            teams_of_debate::table
-                .filter(teams_of_debate::id.eq(&team1_debate_team.id)),
-        )
-        .set((
-            teams_of_debate::debate_id.eq(team2_debate_team.debate_id.clone()),
-            teams_of_debate::side.eq(team2_debate_team.side),
-            teams_of_debate::seq.eq(team2_debate_team.seq),
-        ))
-        .execute(conn)?;
-
-        diesel::update(
-            teams_of_debate::table
-                .filter(teams_of_debate::id.eq(&team2_debate_team.id)),
-        )
-        .set((
-            teams_of_debate::debate_id.eq(&temp_debate_id),
-            teams_of_debate::side.eq(temp_side),
-            teams_of_debate::seq.eq(temp_seq),
-        ))
-        .execute(conn)?;
+        for (slot, team) in [
+            (&team1_debate_team, &team2_debate_team.team_id),
+            (&team2_debate_team, &team1_debate_team.team_id),
+        ] {
+            let mut replacement = slot.clone();
+            replacement.team_id = team.clone();
+            diesel::insert_into(teams_of_debate::table)
+                .values(&replacement)
+                .execute(conn)?;
+        }
 
         // after switching, we need to update the state (eg pullup flags) of the
         // debates we just modified
@@ -2086,19 +2164,8 @@ pub async fn move_team(
                 )
                 .load::<Round>(conn)?;
 
-            let mut refresh_standings = false;
             for round in affected_rounds {
                 update_pullups(&round.id, conn)?;
-                if round.completed {
-                    refresh_standings = true;
-                }
-            }
-            // todo: should we actually allow swaps that alter team standings
-            //
-            // we might want to allow 'team -> swing' swaps but NOT
-            // 'teamA -> teamB'
-            if refresh_standings {
-                refresh_saved_standings(&tournament.id, conn)?;
             }
         }
 
@@ -2115,6 +2182,7 @@ pub async fn move_team(
         }
     };
 
+    DeletionSet::refresh(&ids, &tournament, &mut conn)?;
     for round_id in &round_ids {
         let _ = tx.send(Msg {
             tournament: tournament.clone(),

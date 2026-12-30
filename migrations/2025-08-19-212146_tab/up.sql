@@ -115,7 +115,7 @@ values
 (
     'british-parliamentary',
     'British Parliamentary',
-    'Four-team BP debates with two speakers per team, ranked by points and position counts.',
+    'Four-team BP debates with two speakers per team, ranked by points, total speaker score, and position counts.',
     'team_tab_public = false
 speaker_tab_public = false
 standings_public = false
@@ -141,7 +141,7 @@ institution_penalty = 0
 history_penalty = 0
 pullup_metrics = "[\"random\"]"
 repeat_pullup_penalty = 0
-team_standings_metrics = "[\"wins\",\"n_times_achieved_3\",\"n_times_achieved_2\",\"n_times_achieved_1\",\"draw_strength_by_wins\"]"
+team_standings_metrics = "[\"wins\",\"total_speaker_score\",\"n_times_achieved_3\",\"n_times_achieved_2\",\"n_times_achieved_1\",\"draw_strength_by_wins\"]"
 speaker_standings_metrics = "[\"Avg\",\"StdDev\"]"
 exclude_from_speaker_standings_after = -1
 '

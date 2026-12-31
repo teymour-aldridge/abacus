@@ -22,7 +22,7 @@ use crate::{
     template::Page,
     tournaments::{
         Tournament,
-        config::EliminationDrawAlgorithm,
+        config::{EliminationDrawAlgorithm, RankableTeamMetric, SpeakerMetric},
         participants::TournamentParticipants,
         rounds::{
             TournamentRounds,
@@ -136,37 +136,66 @@ pub struct TournamentPreset {
 
 pub(crate) fn parse_tournament_config(
     raw_config: &str,
-    user: &User<true>,
-    tournament: &Tournament,
-) -> Result<TournamentConfig, FailureResponse> {
-    let new_config = match toml::from_str::<TournamentConfig>(raw_config) {
-        Ok(config) => config,
-        Err(err) => {
-            return Err(bad_request(Page::new().user(user.clone()).tournament(tournament.clone()).body(maud! {
-                "Error (the provided configuration file you provided is incorrect): " (err.to_string())
-            }).render()).unwrap_err())
-        }
-    };
+) -> Result<TournamentConfig, String> {
+    let new_config = toml::from_str::<TournamentConfig>(raw_config)
+        .map_err(|err| format!("Invalid TOML: {err}"))?;
 
     if !["consensus", "individual"]
         .contains(&new_config.elim_ballot_setup.as_str())
     {
-        return Err(bad_request(Page::new().user(user.clone()).tournament(tournament.clone()).body(maud! {
-            "Error: `elim_ballot_setup` should be one of 'individual' or 'consensus'. "
-            "You supplied " (new_config.elim_ballot_setup)
-        }).render()).unwrap_err());
+        return Err(format!(
+            "`elim_ballot_setup` should be 'individual' or 'consensus'; got {:?}.",
+            new_config.elim_ballot_setup
+        ));
     }
 
     if !["consensus", "individual"]
         .contains(&new_config.pool_ballot_setup.as_str())
     {
-        return Err(bad_request(Page::new().user(user.clone()).tournament(tournament.clone()).body(maud! {
-            "Error: `pool_ballot_setup` should be one of 'individual' or 'consensus'. "
-            "You supplied " (new_config.pool_ballot_setup)
-        }).render()).unwrap_err());
+        return Err(format!(
+            "`pool_ballot_setup` should be 'individual' or 'consensus'; got {:?}.",
+            new_config.pool_ballot_setup
+        ));
     }
 
     Ok(new_config)
+}
+
+pub(crate) fn validate_ranking_criteria(
+    config: &TournamentConfig,
+) -> Vec<String> {
+    [
+        validate_ranking_list::<RankableTeamMetric>(
+            "team_standings_metrics",
+            &config.team_standings_metrics,
+        ),
+        validate_ranking_list::<SpeakerMetric>(
+            "speaker_standings_metrics",
+            &config.speaker_standings_metrics,
+        ),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .collect()
+}
+
+fn validate_ranking_list<M>(field: &str, raw: &str) -> Result<(), String>
+where
+    M: serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let metrics: Vec<M> = serde_json::from_str(raw)
+        .map_err(|err| format!("Invalid `{field}`: {err}"))?;
+    if metrics.is_empty() {
+        return Err(format!("`{field}` must not be empty."));
+    }
+    for (index, metric) in metrics.iter().enumerate() {
+        if metrics[..index].contains(metric) {
+            return Err(format!(
+                "Duplicate ranking criterion {metric:?} in `{field}`."
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn tournament_with_config(
@@ -217,7 +246,7 @@ fn tournament_with_config(
 }
 
 fn validate_config_in_isolation(config: &TournamentConfig) -> Vec<String> {
-    let mut problems = Vec::new();
+    let mut problems = validate_ranking_criteria(config);
 
     if config.reply_speakers && config.teams_per_side != 1 {
         problems.push(
@@ -800,11 +829,7 @@ pub async fn update_tournament_configuration(
     let tournament = Tournament::fetch(&tournament_id, &mut *conn)?;
     tournament.check_user_is_superuser(&user.id, &mut *conn)?;
 
-    let new_config = match parse_tournament_config(
-        &form.config,
-        &user,
-        &tournament,
-    ) {
+    let new_config = match parse_tournament_config(&form.config) {
         Ok(config) => config,
         Err(_) => {
             return crate::tournaments::manage::workspace::editor_page(
@@ -868,7 +893,15 @@ pub async fn apply_tournament_preset(
         .filter(tournament_presets::id.eq(form.preset_id))
         .first::<TournamentPreset>(&mut *conn)?;
     let new_config =
-        parse_tournament_config(&preset.config, &user, &tournament)?;
+        parse_tournament_config(&preset.config).map_err(|error| {
+            FailureResponse::BadRequest(
+                Page::new()
+                    .user(user.clone())
+                    .tournament(tournament.clone())
+                    .body(maud! { "Error: " (error) })
+                    .render(),
+            )
+        })?;
     let problems = validate_tournament_config_update(
         &tournament,
         &new_config,

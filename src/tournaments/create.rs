@@ -16,6 +16,7 @@ use crate::tournaments::{
     config::{PullupMetric, RankableTeamMetric, SpeakerMetric},
     manage::config::{
         TournamentPreset, apply_tournament_config, parse_tournament_config,
+        validate_ranking_criteria,
     },
 };
 use crate::util_resp::{StandardResponse, SuccessResponse, see_other_ok};
@@ -145,6 +146,14 @@ pub async fn do_create_tournament(
     if let Err(error) = is_valid_slug(&form.slug) {
         return invalid_tournament(user, &form, &presets, &error.to_string());
     }
+    let config = match parse_tournament_config(&preset.config) {
+        Ok(config) => config,
+        Err(error) => return invalid_tournament(user, &form, &presets, &error),
+    };
+    let problems = validate_ranking_criteria(&config);
+    if !problems.is_empty() {
+        return invalid_tournament(user, &form, &presets, &problems.join("\n"));
+    }
 
     let res = diesel::insert_into(tournaments::table)
         .values((
@@ -207,7 +216,6 @@ pub async fn do_create_tournament(
     }
 
     let tournament = Tournament::fetch(&tid, &mut *conn)?;
-    let config = parse_tournament_config(&preset.config, &user, &tournament)?;
     apply_tournament_config(&tournament, config, &mut *conn)?;
 
     let n = diesel::insert_into(tournament_membership::table)

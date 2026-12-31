@@ -159,10 +159,13 @@ impl BallotRepr {
             let speaker_count = tournament.substantive_speakers
                 + i64::from(tournament.reply_speakers);
             for side in 0..=1 {
-                for team in 0..tournament.teams_per_side {
+                for team_seq in 0..tournament.teams_per_side {
+                    let team_in_this_pos =
+                        debate.team_of_side_and_seq(side, team_seq);
+                    let team_position = side_names::name_of_side(
+                        tournament, side, team_seq, true,
+                    );
                     for speaker in 0..speaker_count {
-                        let team_in_this_pos =
-                            debate.team_of_side_and_seq(side, team);
                         let score_of_ballot_a = self
                             .scores_of_team(&team_in_this_pos.team_id)
                             .iter()
@@ -191,9 +194,7 @@ impl BallotRepr {
                                     .find(|s| s.id == score_of_ballot_a.speaker_id)
                                     .unwrap()
                                     .name,
-                                side_names::name_of_side(
-                                    tournament, side, speaker, true,
-                                ),
+                                team_position,
                                 other_judge_name,
                                 debate
                                     .speakers_of_team
@@ -203,9 +204,7 @@ impl BallotRepr {
                                     .find(|s| s.id == score_of_ballot_b.speaker_id)
                                     .unwrap()
                                     .name,
-                                side_names::name_of_side(
-                                    tournament, side, speaker, true,
-                                ),
+                                team_position,
                             )))
                         }
 
@@ -221,12 +220,12 @@ impl BallotRepr {
                                     a,
                                     debate.speakers_of_team.get(&team_in_this_pos.team_id).unwrap()
                                         .iter().find(|s| s.id == score_of_ballot_a.speaker_id).unwrap().name,
-                                    side_names::name_of_side(tournament, side, speaker, true),
+                                    team_position,
                                     other_judge_name,
                                     b,
                                     debate.speakers_of_team.get(&team_in_this_pos.team_id).unwrap()
                                         .iter().find(|s| s.id == score_of_ballot_b.speaker_id).unwrap().name,
-                                    side_names::name_of_side(tournament, side, speaker, true),
+                                    team_position,
                                 )));
                             }
                         }

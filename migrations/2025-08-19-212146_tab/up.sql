@@ -547,7 +547,8 @@ create table if not exists agg_team_results_of_debate (
     tournament_id text not null references tournaments (id),
     debate_id text not null references debates (id),
     team_id text not null references teams (id),
-    points integer
+    points integer,
+    unique (debate_id, team_id)
 );
 
 create table if not exists agg_speaker_results_of_debate (

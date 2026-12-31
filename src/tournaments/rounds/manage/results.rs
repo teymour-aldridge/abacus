@@ -245,18 +245,40 @@ pub async fn set_round_completed(
             );
         }
 
-        // Enforce invariant: can only complete if all non-trainee judges have submitted ballots
-        // and there are no conflicts.
         let draw = RoundDrawRepr::of_round(round.clone(), &mut *conn);
+        if draw.debates.is_empty() {
+            return result_controls(
+                &tournament_id,
+                round.seq,
+                query,
+                user,
+                &mut conn,
+                Some("Cannot complete a round without any debates."),
+            );
+        }
+
         let mut validated = Vec::new();
         for debate in draw.debates {
-            let ballots = debate.latest_ballots(&mut *conn);
             let non_trainee_judges: Vec<_> = debate
                 .judges_of_debate
                 .iter()
                 .filter(|j| j.status != "T")
                 .collect();
+            if non_trainee_judges.is_empty() {
+                return result_controls(
+                    &tournament_id,
+                    round.seq,
+                    query,
+                    user,
+                    &mut conn,
+                    Some(&format!(
+                        "Cannot complete: debate {} has no voting adjudicators.",
+                        debate.debate.number
+                    )),
+                );
+            }
 
+            let ballots = debate.latest_ballots(&mut *conn);
             let all_non_trainees_submitted =
                 non_trainee_judges.iter().all(|judge| {
                     ballots
@@ -264,8 +286,7 @@ pub async fn set_round_completed(
                         .any(|b| b.metadata.judge_id == judge.judge_id)
                 });
 
-            if non_trainee_judges.is_empty()
-                || !all_non_trainees_submitted
+            if !all_non_trainees_submitted
                 || non_trainee_judges
                     .iter()
                     .filter(|j| j.status == "C")

@@ -1,3 +1,4 @@
+use super::review::{self, ReviewForm};
 use crate::schema::*;
 use axum::body::Bytes;
 use axum_test::{TestResponse, TestServer};
@@ -11,7 +12,7 @@ use fuzzcheck::mutators::map::MapMutator;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::{Rc, Weak};
 
@@ -573,6 +574,11 @@ pub enum Action {
         page_idx: usize,
     },
 
+    DeferNextReview,
+    ResolveReview {
+        confirm: bool,
+    },
+
     // Participants
     CreateTeam {
         #[field_mutator(UsizeMutator = { make_usize_mutator() })]
@@ -580,6 +586,12 @@ pub enum Action {
         #[field_mutator(TabdaDictionaryStringMutator = { TabdaDictionaryStringMutator::new() })]
         name: String,
         institution_idx: Option<usize>,
+    },
+    DeleteTeam {
+        #[field_mutator(UsizeMutator = { make_usize_mutator() })]
+        tournament_idx: usize,
+        #[field_mutator(UsizeMutator = { make_usize_mutator() })]
+        team_idx: usize,
     },
     EditTeam {
         #[field_mutator(UsizeMutator = { make_usize_mutator() })]
@@ -672,6 +684,12 @@ pub enum Action {
         #[field_mutator(TabdaDictionaryStringMutator = { TabdaDictionaryStringMutator::new() })]
         email: String,
         institution_idx: Option<usize>,
+    },
+    DeleteJudge {
+        #[field_mutator(UsizeMutator = { make_usize_mutator() })]
+        tournament_idx: usize,
+        #[field_mutator(UsizeMutator = { make_usize_mutator() })]
+        judge_idx: usize,
     },
     EditJudge {
         #[field_mutator(UsizeMutator = { make_usize_mutator() })]
@@ -844,8 +862,8 @@ pub enum Action {
         tournament_idx: usize,
         #[field_mutator(UsizeMutator = { make_usize_mutator() })]
         round_idx: usize,
-        #[serde(default)]
-        force: bool,
+        #[serde(default, alias = "force")]
+        confirm: bool,
     },
     SetDrawPublished {
         #[field_mutator(UsizeMutator = { make_usize_mutator() })]
@@ -1012,6 +1030,8 @@ pub struct FuzzerBallotTeamEntry {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FuzzState {
+    defer_next_review: bool,
+    pending_review: Option<ReviewForm>,
     user_passwords: HashMap<String, String>,
 }
 
@@ -1208,8 +1228,30 @@ impl<'a> ActionContext<'a> {
     }
 
     async fn post(&mut self, action: &str, path: String) {
-        let response = self.client.post(&path).await;
-        assert_response_no_5xx(action, &path, &response);
+        self.post_form(action, path, &[] as &[(&str, &str)]).await;
+    }
+
+    async fn submit_review(&self, action: &str, form: ReviewForm) {
+        let response = self.client.post(&form.action).form(&form.fields).await;
+        assert_response_no_5xx(action, &form.action, &response);
+    }
+
+    async fn handle_response(
+        &mut self,
+        action: &str,
+        path: &str,
+        response: TestResponse,
+    ) {
+        assert_response_no_5xx(action, path, &response);
+        if response.status_code().is_success()
+            && let Some(form) = review::parse(path, &response.text())
+        {
+            if std::mem::take(&mut self.state.defer_next_review) {
+                self.state.pending_review = Some(form);
+            } else {
+                self.submit_review(action, form).await;
+            }
+        }
     }
 
     async fn get(&mut self, action: &str, path: String) {
@@ -1222,7 +1264,7 @@ impl<'a> ActionContext<'a> {
         F: ?Sized + Serialize,
     {
         let response = self.client.post(&path).form(form).await;
-        assert_response_no_5xx(action, &path, &response);
+        self.handle_response(action, &path, response).await;
     }
 
     async fn post_bytes(&mut self, action: &str, path: String, bytes: Vec<u8>) {
@@ -1242,7 +1284,7 @@ impl<'a> ActionContext<'a> {
             .bytes(Bytes::from(form_encode(fields)))
             .content_type("application/x-www-form-urlencoded")
             .await;
-        assert_response_no_5xx(action, &path, &response);
+        self.handle_response(action, &path, response).await;
     }
 }
 
@@ -1264,31 +1306,6 @@ fn panel_snapshot_for_debate_id(
         .select((judges_of_debate::judge_id, judges_of_debate::status))
         .load::<(String, String)>(conn)?;
     Ok(panel_snapshot("debate", Some(debate_id), rows))
-}
-
-fn panel_snapshot_for_unallocated(
-    conn: &mut SqliteConnection,
-    tournament_id: &str,
-    round_ids: &[String],
-) -> QueryResult<String> {
-    let allocated_ids = judges_of_debate::table
-        .inner_join(
-            debates::table.on(debates::id.eq(judges_of_debate::debate_id)),
-        )
-        .filter(debates::round_id.eq_any(round_ids))
-        .select(judges_of_debate::judge_id)
-        .load::<String>(conn)?
-        .into_iter()
-        .collect::<HashSet<_>>();
-    let rows = judges::table
-        .filter(judges::tournament_id.eq(tournament_id))
-        .select(judges::id)
-        .load::<String>(conn)?
-        .into_iter()
-        .filter(|judge_id| !allocated_ids.contains(judge_id))
-        .map(|judge_id| (judge_id, "U".to_string()))
-        .collect();
-    Ok(panel_snapshot("unallocated", None, rows))
 }
 
 fn current_debate_for_judge_in_rounds(
@@ -1355,6 +1372,14 @@ impl Action {
         let mut ctx = ActionContext::new(pool, client, state);
 
         match self {
+            Action::DeferNextReview => ctx.state.defer_next_review = true,
+            Action::ResolveReview { confirm } => {
+                if let Some(form) = ctx.state.pending_review.take()
+                    && confirm
+                {
+                    ctx.submit_review("ResolveReview", form).await;
+                }
+            }
             Action::RegisterUser {
                 username,
                 email,
@@ -1758,6 +1783,20 @@ impl Action {
                     .await;
                 }
             }
+            Action::DeleteTeam {
+                tournament_idx,
+                team_idx,
+            } => {
+                if let Some(tid) = ctx.tournament_id(tournament_idx)
+                    && let Some(id) = ctx.team_id(&tid, team_idx)
+                {
+                    ctx.post(
+                        "DeleteTeam",
+                        format!("/tournaments/{tid}/teams/{id}/remove"),
+                    )
+                    .await;
+                }
+            }
             Action::EditTeam {
                 tournament_idx,
                 team_idx,
@@ -1839,6 +1878,20 @@ impl Action {
                         "CreateJudge",
                         format!("/tournaments/{}/judges/create", tid),
                         &form,
+                    )
+                    .await;
+                }
+            }
+            Action::DeleteJudge {
+                tournament_idx,
+                judge_idx,
+            } => {
+                if let Some(tid) = ctx.tournament_id(tournament_idx)
+                    && let Some(id) = ctx.judge_id(&tid, judge_idx)
+                {
+                    ctx.post(
+                        "DeleteJudge",
+                        format!("/tournaments/{tid}/judges/{id}/delete"),
                     )
                     .await;
                 }
@@ -2954,31 +3007,23 @@ impl Action {
             Action::GenerateDraw {
                 tournament_idx,
                 round_idx,
-                force,
+                confirm,
             } => {
-                let mut conn = pool.get().unwrap();
-                if let Some(tid) = get_id_by_idx!(
-                    &mut *conn,
-                    tournaments::table
-                        .select(tournaments::id)
-                        .order_by(tournaments::id),
-                    tournament_idx,
-                ) {
-                    if let Some(rid) = get_id_by_idx!(
-                        &mut *conn,
-                        rounds::table.select(rounds::id).order_by(rounds::id),
-                        round_idx,
-                    ) {
-                        drop(conn);
-                        let force = if force { "?force=true" } else { "" };
-                        ctx.post(
+                if let Some(tid) = ctx.tournament_id(tournament_idx)
+                    && let Some(rid) = ctx.round_id(&tid, round_idx)
+                {
+                    let path =
+                        format!("/tournaments/{tid}/rounds/{rid}/draws/create");
+                    let response = ctx.client.post(&path).await;
+                    if confirm || ctx.state.defer_next_review {
+                        ctx.handle_response("GenerateDraw", &path, response)
+                            .await;
+                    } else {
+                        assert_response_no_5xx(
                             "GenerateDraw",
-                            format!(
-                                "/tournaments/{}/rounds/{}/draws/create{}",
-                                tid, rid, force
-                            ),
-                        )
-                        .await;
+                            &path,
+                            &response,
+                        );
                     }
                 }
             }
@@ -3297,10 +3342,7 @@ impl Action {
                                 &mut *conn, debate_id,
                             )
                             .unwrap_or_default(),
-                            None => panel_snapshot_for_unallocated(
-                                &mut *conn, &tid, &round_ids,
-                            )
-                            .unwrap_or_default(),
+                            None => "unallocated".to_owned(),
                         };
                         let to_debate_id = if assign {
                             get_id_by_idx!(
@@ -3319,10 +3361,7 @@ impl Action {
                                 &mut *conn, debate_id,
                             )
                             .unwrap_or_default(),
-                            None => panel_snapshot_for_unallocated(
-                                &mut *conn, &tid, &round_ids,
-                            )
-                            .unwrap_or_default(),
+                            None => "unallocated".to_owned(),
                         };
                         drop(conn);
 

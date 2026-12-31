@@ -21,6 +21,7 @@ dependencies = [
  "fuzzcheck",
  "good_lp",
  "hegeltest",
+ "html5ever",
  "hypertext",
  "indexmap",
  "itertools 0.14.0",

@@ -8,14 +8,16 @@ use super::{
 #[derive(Clone, Copy)]
 pub(super) enum Stencil {
     EditTeam,
+    ReviewTeamDeletion,
     AddSpeakerToTeam,
     EditJudge,
     AddMotionToRound,
     AddRoomToCategory,
 }
 
-pub(super) const STENCILS: [Stencil; 5] = [
+pub(super) const STENCILS: [Stencil; 6] = [
     Stencil::EditTeam,
+    Stencil::ReviewTeamDeletion,
     Stencil::AddSpeakerToTeam,
     Stencil::EditJudge,
     Stencil::AddMotionToRound,
@@ -47,6 +49,32 @@ impl Stencil {
         let tournament_idx = LATEST_OBJECT_INDEX;
         let latest = LATEST_OBJECT_INDEX;
         let actions = match self {
+            Stencil::ReviewTeamDeletion => {
+                let mut actions = vec![
+                    Action::CreateTeam {
+                        tournament_idx,
+                        name: format!("Review team {nonce}"),
+                        institution_idx: None,
+                    },
+                    Action::DeferNextReview,
+                    Action::DeleteTeam {
+                        tournament_idx,
+                        team_idx: latest,
+                    },
+                ];
+                if nonce % 3 == 2 {
+                    actions.push(Action::EditTeam {
+                        tournament_idx,
+                        team_idx: latest,
+                        name: format!("Renamed team {nonce}"),
+                        institution_idx: None,
+                    });
+                }
+                actions.push(Action::ResolveReview {
+                    confirm: nonce % 3 != 0,
+                });
+                actions
+            }
             Stencil::EditTeam => vec![
                 Action::CreateTeam {
                     tournament_idx,

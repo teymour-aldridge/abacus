@@ -112,15 +112,17 @@ impl SpeakerStandings {
             let total = speaker.scores.iter().sum::<Decimal>();
             let count = Decimal::from(speaker.scores.len() as u64);
             let avg = total / count;
-            let variance = speaker
-                .scores
-                .iter()
-                .map(|score| {
-                    let difference = *score - avg;
-                    difference * difference
-                })
-                .sum::<Decimal>()
-                / count;
+            let origin = speaker.scores[0];
+            let mut shifted_sum = Decimal::ZERO;
+            let mut shifted_sum_squares = Decimal::ZERO;
+            for score in speaker.scores {
+                let shifted = score - origin;
+                shifted_sum += shifted;
+                shifted_sum_squares += shifted * shifted;
+            }
+            let variance = (count * shifted_sum_squares
+                - shifted_sum * shifted_sum)
+                / (count * count);
             let std_dev = variance.sqrt().ok_or_else(|| {
                 invalid_metric("Could not compute speaker standard deviation")
             })?;

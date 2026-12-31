@@ -693,7 +693,7 @@ impl<'a> BallotBuilder<'a> {
                 &self.tournament.id,
                 self.debate,
                 self.tournament,
-            )
+            )?
         };
 
         Ok(BallotRepr::new_prelim(
@@ -728,26 +728,25 @@ fn build_team_ranks_from_scores(
     tournament_id: &str,
     debate: &DebateRepr,
     tournament: &Tournament,
-) -> Vec<BallotTeamRank> {
+) -> Result<Vec<BallotTeamRank>, String> {
     let n_teams = (tournament.teams_per_side * 2) as usize;
 
-    let mut team_totals: Vec<(String, f64)> = Vec::new();
+    let mut team_totals: Vec<(String, Decimal)> = Vec::new();
     for dt in &debate.teams_of_debate {
-        let total: f64 = scores
+        let total: Decimal = scores
             .iter()
             .filter(|s| s.team_id == dt.team_id)
-            .filter_map(|s| s.score.map(|v| v as f64))
-            .sum();
+            .filter_map(|s| s.score)
+            .map(|score| score_decimal(score).ok_or("Invalid score"))
+            .sum::<Result<_, _>>()?;
         team_totals.push((dt.team_id.clone(), total));
     }
 
-    team_totals.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    team_totals.sort_by_key(|(_, total)| Reverse(*total));
 
     // Assign points: in a 2-team format, winner=1, loser=0.
     // In a 4-team format, 1st=3, 2nd=2, 3rd=1, 4th=0.
-    team_totals
+    Ok(team_totals
         .iter()
         .enumerate()
         .map(|(rank, (team_id, _))| BallotTeamRank {
@@ -757,7 +756,7 @@ fn build_team_ranks_from_scores(
             team_id: team_id.clone(),
             points: (n_teams - 1 - rank) as i64,
         })
-        .collect()
+        .collect())
 }
 
 /// For advancing rounds we adopt the convention that advancing teams receive

@@ -334,7 +334,7 @@ pub async fn do_submit_ballot(
 
     // Refresh debate repr so we pick up the newly inserted ballot
     let debate_repr = DebateRepr::try_fetch(&debate.id, &mut *conn)?;
-    update_debate_status(&debate_repr, &tournament, &mut *conn);
+    update_debate_status(&debate_repr, &tournament, &round, &mut *conn);
 
     see_other_ok(Redirect::to(&format!(
         "/tournaments/{}/privateurls/{}",

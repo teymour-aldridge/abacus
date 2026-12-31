@@ -43,14 +43,14 @@ pub async fn view_ballot_set_page(
         })
         .collect_vec();
 
-    let problems = BallotRepr::problems_of_set(&ballots, &tournament, &debate);
-
     let round = crate::tournaments::rounds::Round::fetch(
         &tournament_id,
         &debate.debate.round_id,
         &mut *conn,
     )?;
 
+    let problems =
+        BallotRepr::problems_of_set(&ballots, &tournament, &round, &debate);
     let history = debate.ballot_history(&mut *conn);
     let grouped_history = history
         .into_iter()
@@ -134,7 +134,7 @@ pub async fn view_ballot_set_page(
                         }
 
                         h2 class="display-6 fw-bold mb-4" { "Merged View (Latest Ballots)" }
-                        p class="text-muted mb-4" { "This section shows the latest ballot version submitted by each judge. These are the ballots used for consensus aggregation and to determine if a round is complete." }
+                        p class="text-muted mb-4" { "This section shows the latest ballot version submitted by each judge. These are the ballots used for aggregation and to determine if a round is complete." }
 
                         @for ballot in &ballots {
                             @let judge = debate.judges.get(&ballot.ballot().judge_id).unwrap();

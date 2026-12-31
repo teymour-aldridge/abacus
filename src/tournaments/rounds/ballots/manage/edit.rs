@@ -382,7 +382,7 @@ pub async fn do_edit_ballot(
     // Refresh debate repr and update status
     super::scope_debate(&tournament_id, &debate_id, &mut *conn)?;
     let debate_repr = DebateRepr::try_fetch(&debate_id, &mut *conn)?;
-    update_debate_status(&debate_repr, &tournament, &mut *conn);
+    update_debate_status(&debate_repr, &tournament, &round, &mut *conn);
 
     after_edit(
         query,

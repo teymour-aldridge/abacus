@@ -169,6 +169,14 @@ impl Tournament {
         self.require_prelim_substantive_speaks
     }
 
+    pub fn round_is_consensus(&self, round: &Round) -> bool {
+        if round.is_elim() {
+            self.elim_is_consensus()
+        } else {
+            self.pool_is_consensus()
+        }
+    }
+
     pub fn round_requires_speaker_order(&self, round: &Round) -> bool {
         if round.is_elim() {
             self.require_elim_speaker_order

@@ -251,8 +251,12 @@ pub async fn set_round_completed(
                 );
             }
 
-            let problems =
-                BallotRepr::problems_of_set(&ballots, &tournament, &debate);
+            let problems = BallotRepr::problems_of_set(
+                &ballots,
+                &tournament,
+                &round,
+                &debate,
+            );
             if !problems.is_empty() {
                 return result_controls(
                     &tournament_id,

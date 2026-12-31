@@ -16,7 +16,7 @@ use crate::{
     schema::{ballots, speaker_scores_of_ballot, team_ranks_of_ballot},
     tournaments::{
         Tournament,
-        rounds::{draws::DebateRepr, side_names},
+        rounds::{Round, draws::DebateRepr, side_names},
         score_decimal,
     },
 };
@@ -115,38 +115,40 @@ impl BallotRepr {
         &self,
         other: &BallotRepr,
         tournament: &Tournament,
+        round: &Round,
         debate: &DebateRepr,
     ) -> Vec<String> {
         let mut problems = Vec::new();
+        let consensus = tournament.round_is_consensus(round);
 
         let self_judge_name =
             &debate.judges.get(&self.metadata.judge_id).unwrap().name;
         let other_judge_name =
             &debate.judges.get(&other.metadata.judge_id).unwrap().name;
 
-        // Compare advancing team selections (relevant for elim rounds, and
-        // always checked since the team_ranks are present on every ballot).
-        for team_rank_a in &self.team_ranks {
-            if let Some(team_rank_b) = other
-                .team_ranks
-                .iter()
-                .find(|tr| tr.team_id == team_rank_a.team_id)
-            {
-                if team_rank_a.points != team_rank_b.points {
-                    let team_name = debate
-                        .teams
-                        .get(&team_rank_a.team_id)
-                        .map(|t| t.name.as_str())
-                        .unwrap_or("unknown team");
-                    problems.push(ammonia::clean(&format!(
-                        "Error: the ballot from {} gives {} {} point(s), \
+        if consensus {
+            for team_rank_a in &self.team_ranks {
+                if let Some(team_rank_b) = other
+                    .team_ranks
+                    .iter()
+                    .find(|tr| tr.team_id == team_rank_a.team_id)
+                {
+                    if team_rank_a.points != team_rank_b.points {
+                        let team_name = debate
+                            .teams
+                            .get(&team_rank_a.team_id)
+                            .map(|t| t.name.as_str())
+                            .unwrap_or("unknown team");
+                        problems.push(ammonia::clean(&format!(
+                            "Error: the ballot from {} gives {} {} point(s), \
                          whereas the ballot from {} gives them {} point(s).",
-                        self_judge_name,
-                        team_name,
-                        team_rank_a.points,
-                        other_judge_name,
-                        team_rank_b.points,
-                    )));
+                            self_judge_name,
+                            team_name,
+                            team_rank_a.points,
+                            other_judge_name,
+                            team_rank_b.points,
+                        )));
+                    }
                 }
             }
         }
@@ -211,7 +213,7 @@ impl BallotRepr {
                         if let (Some(a), Some(b)) =
                             (score_of_ballot_a.score, score_of_ballot_b.score)
                         {
-                            if (a - b).abs() > f32::EPSILON {
+                            if consensus && (a - b).abs() > f32::EPSILON {
                                 problems.push(ammonia::clean(&format!(
                                     "Error: the ballot from {} has a score of {} for {} as {}, whereas \
                                     the ballot from {} has a score of {} for {} as {}.",
@@ -236,21 +238,10 @@ impl BallotRepr {
         problems
     }
 
-    pub fn is_isomorphic(
-        &self,
-        other: &BallotRepr,
-        tournament: &Tournament,
-        debate: &DebateRepr,
-    ) -> bool {
-        self.get_human_readable_description_for_problems(
-            other, tournament, debate,
-        )
-        .is_empty()
-    }
-
     pub fn problems_of_set(
         ballots: &[BallotRepr],
         tournament: &Tournament,
+        round: &Round,
         debate: &DebateRepr,
     ) -> Vec<String> {
         let debate_id = &debate.debate.id;
@@ -271,6 +262,7 @@ impl BallotRepr {
                     ballot.get_human_readable_description_for_problems(
                         other_ballot,
                         tournament,
+                        round,
                         debate,
                     ),
                 );
@@ -366,6 +358,7 @@ impl BallotRepr {
 pub fn update_debate_status(
     debate: &DebateRepr,
     tournament: &Tournament,
+    round: &Round,
     conn: &mut impl LoadConnection<Backend = Sqlite>,
 ) {
     let ballots = debate.latest_ballots(conn);
@@ -385,7 +378,7 @@ pub fn update_debate_status(
     let status = if all_non_trainees_submitted && !non_trainee_judges.is_empty()
     {
         let problems =
-            BallotRepr::problems_of_set(&ballots, tournament, debate);
+            BallotRepr::problems_of_set(&ballots, tournament, round, debate);
         if problems.is_empty() {
             "confirmed"
         } else {

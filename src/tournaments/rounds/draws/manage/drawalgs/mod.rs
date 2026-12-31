@@ -160,7 +160,7 @@ fn draw_with_ticket<C: LoadConnection<Backend = Sqlite>, R>(
     ticket_id: &str,
 ) -> Result<Option<R>, MakeDrawError> {
     let standings = TeamStandings::fetch(&tournament.id, conn);
-    let history = TeamHistory::fetch(&tournament.id, conn);
+    let history = TeamHistory::fetch(round, conn);
     let opponent_history =
         if round.is_prelim() && tournament.history_penalty > 0 {
             history::OpponentHistory::fetch(round, conn)

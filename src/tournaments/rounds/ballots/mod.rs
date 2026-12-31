@@ -17,6 +17,7 @@ use crate::{
     tournaments::{
         Tournament,
         rounds::{draws::DebateRepr, side_names},
+        score_decimal,
     },
 };
 
@@ -499,8 +500,7 @@ impl<'a> BallotTeamSpeakersBuilder<'a> {
                     .map(|s| s.name.clone())
                     .unwrap_or_default();
 
-                let dec = rust_decimal::Decimal::from_f32_retain(score_val)
-                    .ok_or("Invalid score")?;
+                let dec = score_decimal(score_val).ok_or("Invalid score")?;
 
                 self.tournament
                     .check_score_valid(

@@ -81,6 +81,10 @@ pub enum RoundKind {
     Prelim,
 }
 
+fn score_decimal(value: f32) -> Option<rust_decimal::Decimal> {
+    value.to_string().parse().ok()
+}
+
 impl Tournament {
     pub fn agg_method_for_current_round(
         &self,
@@ -182,18 +186,15 @@ impl Tournament {
     }
 
     pub fn max_substantive_speak(&self) -> Option<rust_decimal::Decimal> {
-        self.substantive_speech_max_speak
-            .and_then(rust_decimal::Decimal::from_f32_retain)
+        self.substantive_speech_max_speak.and_then(score_decimal)
     }
 
     pub fn min_substantive_speak(&self) -> Option<rust_decimal::Decimal> {
-        self.substantive_speech_min_speak
-            .and_then(rust_decimal::Decimal::from_f32_retain)
+        self.substantive_speech_min_speak.and_then(score_decimal)
     }
 
     pub fn speak_step(&self) -> Option<rust_decimal::Decimal> {
-        self.substantive_speech_step
-            .and_then(rust_decimal::Decimal::from_f32_retain)
+        self.substantive_speech_step.and_then(score_decimal)
     }
 
     pub fn check_score_valid(
@@ -204,10 +205,8 @@ impl Tournament {
     ) -> Result<(), String> {
         let (min, max) = if is_reply {
             (
-                self.reply_speech_min_speak
-                    .and_then(rust_decimal::Decimal::from_f32_retain),
-                self.reply_speech_max_speak
-                    .and_then(rust_decimal::Decimal::from_f32_retain),
+                self.reply_speech_min_speak.and_then(score_decimal),
+                self.reply_speech_max_speak.and_then(score_decimal),
             )
         } else {
             (self.min_substantive_speak(), self.max_substantive_speak())

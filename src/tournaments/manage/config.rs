@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     auth::User,
     schema::{
-        ballots, debates, rounds, speaker_scores_of_ballot, tournament_presets,
-        tournaments,
+        ballots, debates, judges, rounds, speaker_scores_of_ballot, speakers,
+        tournament_presets, tournaments,
     },
     state::Conn,
     template::Page,
@@ -29,6 +29,7 @@ use crate::{
             ballots::{BallotBuilder, BallotMetadata, BallotRepr},
             draws::{DebateRepr, RoundDrawRepr},
         },
+        score_decimal,
         standings::compute::refresh_saved_standings,
     },
     util_resp::{FailureResponse, StandardResponse, bad_request},
@@ -520,11 +521,71 @@ fn validate_existing_ballots_with_candidate_config(
     problems
 }
 
+fn validate_scores_under_proposed_config(
+    tournament: &Tournament,
+    candidate: &Tournament,
+    conn: &mut SqliteConnection,
+) -> QueryResult<Vec<String>> {
+    if tournament.substantive_speech_min_speak
+        == candidate.substantive_speech_min_speak
+        && tournament.substantive_speech_max_speak
+            == candidate.substantive_speech_max_speak
+        && tournament.substantive_speech_step
+            == candidate.substantive_speech_step
+        && tournament.reply_speech_min_speak == candidate.reply_speech_min_speak
+        && tournament.reply_speech_max_speak == candidate.reply_speech_max_speak
+    {
+        return Ok(Vec::new());
+    }
+
+    let scores = speaker_scores_of_ballot::table
+        .inner_join(ballots::table)
+        .inner_join(debates::table.on(ballots::debate_id.eq(debates::id)))
+        .inner_join(rounds::table.on(debates::round_id.eq(rounds::id)))
+        .inner_join(judges::table.on(ballots::judge_id.eq(judges::id)))
+        .inner_join(speakers::table)
+        .filter(speaker_scores_of_ballot::tournament_id.eq(&tournament.id))
+        .filter(speaker_scores_of_ballot::score.is_not_null())
+        .order_by((
+            rounds::seq,
+            debates::number,
+            ballots::id,
+            speaker_scores_of_ballot::id,
+        ))
+        .select((
+            rounds::name,
+            debates::number,
+            judges::name,
+            ballots::version,
+            speakers::name,
+            speaker_scores_of_ballot::speaker_position,
+            speaker_scores_of_ballot::score.assume_not_null(),
+        ))
+        .load::<(String, i64, String, i64, String, i64, f32)>(conn)?;
+
+    let mut problems = Vec::new();
+    for (round, debate, judge, version, speaker, position, score) in scores {
+        let is_reply = position >= tournament.substantive_speakers;
+        let result = score_decimal(score)
+            .ok_or_else(|| format!("Invalid score of {score} for {speaker}."))
+            .and_then(|score| {
+                candidate.check_score_valid(score, is_reply, speaker)
+            });
+        if let Err(problem) = result {
+            problems.push(format!(
+                "Round {round}, debate {debate}, ballot from {judge} \
+                 (version {version}): {problem}"
+            ));
+        }
+    }
+    Ok(problems)
+}
+
 fn validate_tournament_config_update(
     tournament: &Tournament,
     new_config: &TournamentConfig,
     conn: &mut SqliteConnection,
-) -> Result<Tournament, Vec<String>> {
+) -> QueryResult<Vec<String>> {
     let mut problems = validate_config_in_isolation(new_config);
     let candidate = tournament_with_config(tournament, new_config);
 
@@ -534,16 +595,17 @@ fn validate_tournament_config_update(
     }
 
     if problems.is_empty() {
+        problems.extend(validate_scores_under_proposed_config(
+            tournament, &candidate, conn,
+        )?);
+    }
+
+    if problems.is_empty() {
         problems.extend(validate_existing_ballots_with_candidate_config(
             &candidate, conn,
         ));
     }
-
-    if problems.is_empty() {
-        Ok(candidate)
-    } else {
-        Err(problems)
-    }
+    Ok(problems)
 }
 
 fn config_update_error_response(
@@ -762,9 +824,12 @@ pub async fn update_tournament_configuration(
             );
         }
     };
-    if let Err(problems) =
-        validate_tournament_config_update(&tournament, &new_config, &mut *conn)
-    {
+    let problems = validate_tournament_config_update(
+        &tournament,
+        &new_config,
+        &mut *conn,
+    )?;
+    if !problems.is_empty() {
         let error = problems.join("\n");
         return crate::tournaments::manage::workspace::editor_page(
             query,
@@ -804,9 +869,12 @@ pub async fn apply_tournament_preset(
         .first::<TournamentPreset>(&mut *conn)?;
     let new_config =
         parse_tournament_config(&preset.config, &user, &tournament)?;
-    if let Err(problems) =
-        validate_tournament_config_update(&tournament, &new_config, &mut *conn)
-    {
+    let problems = validate_tournament_config_update(
+        &tournament,
+        &new_config,
+        &mut *conn,
+    )?;
+    if !problems.is_empty() {
         let error = problems.join("\n");
         return crate::tournaments::manage::workspace::editor_page(
             query,

@@ -226,6 +226,23 @@ fn validate_config_in_isolation(config: &TournamentConfig) -> Vec<String> {
         );
     }
 
+    if config.reply_speakers && config.reply_must_speak {
+        if config.substantive_speakers < 1 {
+            problems.push(
+                "`reply_must_speak` requires at least one substantive speaker."
+                    .to_string(),
+            );
+        } else if config.max_substantive_speech_index_for_reply.is_some_and(
+            |limit| !(1..=config.substantive_speakers).contains(&limit),
+        ) {
+            problems.push(
+                "`max_substantive_speech_index_for_reply` must be between 1 \
+                 and `substantive_speakers`."
+                    .to_string(),
+            );
+        }
+    }
+
     if config.require_prelim_substantive_speaks
         && !config.require_prelim_speaker_order
     {

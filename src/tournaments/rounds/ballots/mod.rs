@@ -636,6 +636,46 @@ impl<'a> BallotBuilder<'a> {
             return Err("Error: speaker does not belong to this team".into());
         }
 
+        if self.records_positions
+            && self.tournament.reply_speakers
+            && self.tournament.reply_must_speak
+        {
+            let substantive_count = self.tournament.substantive_speakers;
+            let reply_index = substantive_count as usize;
+            let (reply_id, _) = speakers
+                .get(reply_index)
+                .ok_or("Error: missing speaker information")?;
+            let eligible_count = self
+                .tournament
+                .max_substantive_speech_index_for_reply
+                .unwrap_or(substantive_count)
+                .min(substantive_count)
+                .max(0) as usize;
+            match speakers[..reply_index]
+                .iter()
+                .position(|(id, _)| id == reply_id)
+            {
+                Some(index) if index < eligible_count => {}
+                Some(index) => {
+                    return Err(format!(
+                        "Error: the reply speaker must be one of the first \
+                         {eligible_count} substantive speakers, but the ballot \
+                         lists the speaker in substantive position {} as giving \
+                         the reply.",
+                        index + 1,
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "Error: the reply speaker must be one of the first \
+                         {eligible_count} substantive speakers, but the ballot \
+                         does not list the reply speaker in any substantive \
+                         position."
+                    ));
+                }
+            }
+        }
+
         for (j, (speaker_id, score)) in speakers.into_iter().enumerate() {
             self.scores.push(BallotScore {
                 id: Uuid::now_v7().to_string(),

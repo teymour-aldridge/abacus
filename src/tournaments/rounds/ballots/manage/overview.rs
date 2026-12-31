@@ -154,19 +154,21 @@ pub async fn admin_ballot_of_seq_overview(
                         tbody {
                             @for (debate, ballots) in ballot_sets.iter() {
                                 @let num_judges = debate.judges_of_debate.len();
+                                @let round = rounds.iter()
+                                    .find(|r| r.id == debate.debate.round_id)
+                                    .unwrap();
                                 @let ballot_problems =
                                     BallotRepr::problems_of_set(
                                         ballots,
                                         &tournament,
+                                        round,
                                         debate
                                     );
 
                                 @if num_judges == 0 {
                                     tr class="border-bottom" {
                                         td class="text-center py-4 fw-bold fs-5" {
-                                            (rounds.iter()
-                                                .find(|r| r.id == debate.debate.round_id)
-                                                .unwrap().name)
+                                            (round.name)
                                         }
                                         td class="text-center py-4 fw-bold fs-5" {
                                             (debate.debate.number)
@@ -209,9 +211,7 @@ pub async fn admin_ballot_of_seq_overview(
 
                                             @if idx == 0 {
                                                 td class="text-center py-4 fw-bold fs-5" {
-                                                    (rounds.iter()
-                                                        .find(|r| r.id == debate.debate.round_id)
-                                                        .unwrap().name)
+                                                    (round.name)
                                                 }
                                                 td rowspan=(num_judges)
                                                     class="text-center py-4 fw-bold fs-5" {

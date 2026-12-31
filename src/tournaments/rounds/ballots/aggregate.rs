@@ -48,29 +48,20 @@ pub fn aggregate_ballot_set(
 ) {
     assert!(!ballots.is_empty());
     let round = Round::fetch_direct(&debate.debate.round_id, conn).unwrap();
-    let is_elim = round.kind == "E";
-    let method = if is_elim {
-        if tournament.elim_is_consensus() {
-            BallotAggregationMethod::Consensus
-        } else {
-            BallotAggregationMethod::Individual
-        }
-    } else if tournament.pool_is_consensus() {
+    assert!(
+        BallotRepr::problems_of_set(ballots, tournament, &round, debate)
+            .is_empty()
+    );
+    let method = if tournament.round_is_consensus(&round) {
         BallotAggregationMethod::Consensus
     } else {
         BallotAggregationMethod::Individual
     };
 
-    for a in ballots {
-        for b in ballots {
-            assert!(a.is_isomorphic(b, tournament, debate))
-        }
-    }
-
     match method {
         BallotAggregationMethod::Consensus => {
             let canonical = &ballots[0];
-            if is_elim {
+            if round.is_elim() {
                 aggregate_consensus_elimination(canonical, debate, conn);
             } else {
                 aggregate_consensus_prelim(
@@ -91,7 +82,7 @@ pub fn aggregate_ballot_set(
 
             insert_two_team_results(ballots, debate, did_prop_win, conn);
 
-            if !is_elim && tournament.round_requires_speaks(&round) {
+            if !round.is_elim() && tournament.round_requires_speaks(&round) {
                 let speaker_points = compute_averaged_speaker_scores(
                     ballots,
                     &ballots[0].metadata.tournament_id,

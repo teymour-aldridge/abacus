@@ -505,8 +505,9 @@ fn validate_existing_ballots_with_candidate_config(
                 }
             }
 
-            let ballot_set_problems =
-                BallotRepr::problems_of_set(&ballots, candidate, &debate);
+            let ballot_set_problems = BallotRepr::problems_of_set(
+                &ballots, candidate, &round, &debate,
+            );
             for problem in ballot_set_problems {
                 problems.push(format!(
                     "Round {}, debate {}: {problem}",

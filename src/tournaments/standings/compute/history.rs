@@ -5,8 +5,8 @@ use diesel::{
 };
 
 use crate::{
-    schema::{teams, teams_of_debate, tournaments},
-    tournaments::Tournament,
+    schema::{debates, rounds, teams, teams_of_debate, tournaments},
+    tournaments::{Tournament, rounds::Round},
 };
 
 /// Contains the position history of each team in the given tournament. The map
@@ -15,9 +15,10 @@ pub struct TeamHistory(pub HashMap<String, Vec<usize>>);
 
 impl TeamHistory {
     pub fn fetch(
-        tid: &str,
+        round: &Round,
         conn: &mut impl LoadConnection<Backend = Sqlite>,
     ) -> Self {
+        let tid = &round.tournament_id;
         let tournament = tournaments::table
             .filter(tournaments::id.eq(tid))
             .first::<Tournament>(conn)
@@ -25,10 +26,13 @@ impl TeamHistory {
 
         let query = teams::table
             .filter(teams::tournament_id.eq(tid))
+            .inner_join(teams_of_debate::table)
             .inner_join(
-                teams_of_debate::table
-                    .on(teams_of_debate::team_id.eq(teams::id)),
+                debates::table.on(debates::id.eq(teams_of_debate::debate_id)),
             )
+            .inner_join(rounds::table.on(rounds::id.eq(debates::round_id)))
+            .filter(rounds::tournament_id.eq(tid))
+            .filter(rounds::seq.lt(round.seq))
             .group_by(teams::id);
 
         let history = match tournament.teams_per_side {

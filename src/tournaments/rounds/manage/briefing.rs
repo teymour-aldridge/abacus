@@ -51,7 +51,7 @@ impl Renderable for BriefingRoomView {
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "Unknown".to_string());
         maud! {
-            div {
+            div class="briefing-room" {
                 h1 {
                     "Briefing Room for "
                     (round_name)
@@ -69,7 +69,7 @@ impl Renderable for BriefingRoomView {
 
                 div class="row" {
                     @for round in &self.rounds {
-                        div class="col-md-6 col-lg-4 mb-4 p-2" {
+                        div class="col-md-6 mb-4 p-2" {
                             div class="card h-100" {
                                 div class="card-body d-flex flex-column" {
                                     h5 class="card-title" { (round.name) }
@@ -91,7 +91,7 @@ impl Renderable for BriefingRoomView {
                                     }
 
                                     h6 class="card-subtitle mb-2 text-muted" { "Draw Release" }
-                                    div class="mt-auto" {
+                                    div {
                                         form action=(format!("/tournaments/{}/rounds/{}/draws/setreleased", self.tournament.id, round.id)) method="post"
                                             hx-post=(format!("/tournaments/{}/rounds/{}/draws/setreleased?modal=true", self.tournament.id, round.id))
                                             hx-target="#ui-modal" hx-swap="innerHTML" {

@@ -564,11 +564,7 @@ impl<'a> BallotBuilder<'a> {
             return Err("Error: invalid motion".into());
         }
 
-        metadata.version = if metadata.editor_id.is_some() {
-            required_version.max(1)
-        } else {
-            required_version
-        };
+        metadata.version = required_version;
 
         let num_advancing = if round.is_elim() {
             Some(num_advancing_for_elim_round(tournament, round, conn))

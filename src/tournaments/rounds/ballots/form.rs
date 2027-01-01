@@ -197,27 +197,27 @@ pub fn fields_of_single_ballot_form(
                                             }
                                         }
                                     }
-                                } @else {
-                                    @let existing_points = existing_team.and_then(|team| team.points);
-                                    @if is_elim {
-                                        div class="d-flex gap-3" {
-                                            div class="form-check" {
-                                                input class="form-check-input" type="radio" id=(format!("win-{no}")) name=(format!("teams[{no}][points]")) value="1" checked[existing_points == Some(1)];
-                                                label class="form-check-label" for=(format!("win-{no}")) { "Win" }
-                                            }
-                                            div class="form-check" {
-                                                input class="form-check-input" type="radio" id=(format!("loss-{no}")) name=(format!("teams[{no}][points]")) value="0" checked[existing_points == Some(0)];
-                                                label class="form-check-label" for=(format!("loss-{no}")) { "Loss" }
-                                            }
+                                }
+
+                                @let existing_points = existing_team.and_then(|team| team.points);
+                                @if is_elim {
+                                    div class="d-flex gap-3" {
+                                        div class="form-check" {
+                                            input class="form-check-input" type="radio" id=(format!("win-{no}")) name=(format!("teams[{no}][points]")) value="1" checked[existing_points == Some(1)];
+                                            label class="form-check-label" for=(format!("win-{no}")) { "Win" }
                                         }
-                                    } @else {
-                                        label class="form-label fw-bold text-muted small text-uppercase mb-2" { "Points" }
-                                        input type="number" class="form-control" name=(format!("teams[{no}][points]"))
-                                            value=(existing_points)
-                                            min=(0)
-                                            max=(if tournament.teams_per_side == 4 { 0 } else { 1 })
-                                            step = 1;
+                                        div class="form-check" {
+                                            input class="form-check-input" type="radio" id=(format!("loss-{no}")) name=(format!("teams[{no}][points]")) value="0" checked[existing_points == Some(0)];
+                                            label class="form-check-label" for=(format!("loss-{no}")) { "Loss" }
+                                        }
                                     }
+                                } @else if !requires_speaker_order {
+                                    label class="form-label fw-bold text-muted small text-uppercase mb-2" { "Points" }
+                                    input type="number" class="form-control" name=(format!("teams[{no}][points]"))
+                                        value=(existing_points)
+                                        min=(0)
+                                        max=(if tournament.teams_per_side == 4 { 0 } else { 1 })
+                                        step = 1;
                                 }
                             }
                         }

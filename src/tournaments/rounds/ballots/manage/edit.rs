@@ -63,6 +63,7 @@ pub struct BallotFormSingleSpeakerEntry {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BallotFormSingleTeamEntry {
+    #[serde(default)]
     pub speakers: Vec<BallotFormSingleSpeakerEntry>,
     pub points: Option<usize>,
 }

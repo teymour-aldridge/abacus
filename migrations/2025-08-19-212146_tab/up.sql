@@ -19,17 +19,17 @@ create table if not exists tournaments (
     -- CONFIGURATION: WHAT DATA SHOULD BE PUBLIC?
 
     -- whether to publish the team tab
-    team_tab_public boolean not null default 'f',
+    team_tab_public boolean not null default false,
     -- whether to publish the speaker tab
-    speaker_tab_public boolean not null default 'f',
+    speaker_tab_public boolean not null default false,
     -- whether to publish the standings (i.e. the ranking of teams
     -- based on team points, but NOT any other metrics)
-    standings_public boolean not null default 'f',
+    standings_public boolean not null default false,
     -- whether to show the results for completed (and non-silent) rounds on the
     -- home page
-    show_round_results boolean not null default 't',
+    show_round_results boolean not null default true,
     -- whether to show draws publicly
-    show_draws boolean not null default 't',
+    show_draws boolean not null default true,
 
     -- CONFIGURATION: WHAT ARE THE FORMAT RULES?
 
@@ -37,8 +37,8 @@ create table if not exists tournaments (
     teams_per_side integer not null,
     -- Speakers/team in each debate (2 for BP, 3 for Australs)
     substantive_speakers integer not null,
-    reply_speakers boolean not null default 'f',
-    reply_must_speak boolean not null default 't',
+    reply_speakers boolean not null default false,
+    reply_must_speak boolean not null default true,
     -- e.g. "1" => must be first speaker, "2" => must be first OR second speaker
     max_substantive_speech_index_for_reply integer,
 
@@ -51,18 +51,18 @@ create table if not exists tournaments (
     elim_ballot_setup text not null check (elim_ballot_setup in ('consensus', 'individual')),
     -- whether ballots who are not in the majority should be included when
     -- computing average speaks for a given round
-    margin_includes_dissenters boolean not null default 't',
+    margin_includes_dissenters boolean not null default true,
 
     -- CONFIGURATION: HOW ARE DEBATES SCORED?
 
     -- whether speaks are required for each preliminary round
-    require_prelim_substantive_speaks boolean not null default 't',
-    require_prelim_speaker_order boolean not null default 't'
+    require_prelim_substantive_speaks boolean not null default true,
+    require_prelim_speaker_order boolean not null default true
         check (not require_prelim_substantive_speaks or require_prelim_speaker_order),
 
     -- whether speaks are required for each elimination round
-    require_elim_substantive_speaks boolean not null default 'f',
-    require_elim_speaker_order boolean not null default 't'
+    require_elim_substantive_speaks boolean not null default false,
+    require_elim_speaker_order boolean not null default true
         check (not require_elim_substantive_speaks or require_elim_speaker_order),
 
     substantive_speech_min_speak float default 50.0,
@@ -442,7 +442,7 @@ create table if not exists team_availability (
     tournament_id text not null references tournaments (id),
     round_id text not null references rounds (id),
     team_id text not null references teams (id),
-    available bool not null default 'f',
+    available bool not null default false,
     unique (round_id, team_id)
 );
 
@@ -452,7 +452,7 @@ create table if not exists judge_stated_eligibility (
     tournament_id text not null references tournaments (id),
     round_id text not null references rounds (id),
     judge_id text not null references judges (id),
-    available bool not null default 'f'
+    available bool not null default false
 );
 
 -- The actual judge eligibility.
@@ -461,7 +461,7 @@ create table if not exists judge_availability (
     tournament_id text not null references tournaments (id),
     round_id text not null references rounds (id),
     judge_id text not null references judges (id),
-    available bool not null default 'f',
+    available bool not null default false,
     comment text,
     unique (round_id, judge_id)
 );

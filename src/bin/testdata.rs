@@ -6,6 +6,7 @@ use abacus::schema::{
     speakers, speakers_of_team, teams, tournament_membership, tournaments,
     users,
 };
+use abacus::tournaments::categories::speaker::recompute_break_eligibility;
 use abacus::tournaments::config::{
     PullupMetric, RankableTeamMetric, SpeakerMetric,
 };
@@ -271,7 +272,7 @@ fn main() {
                 break_categories::slug.eq("open"),
                 break_categories::seq.eq(1),
                 break_categories::priority.eq(0),
-                break_categories::break_size.eq(2),
+                break_categories::break_size.eq(16),
                 break_categories::reserve_size.eq(0),
                 break_categories::public.eq(true),
                 break_categories::limit_.eq(0),
@@ -280,6 +281,8 @@ fn main() {
             ))
             .execute(&mut conn)
             .unwrap();
+
+        recompute_break_eligibility(&tournament_id, &mut conn);
 
         let rounds = [
             (

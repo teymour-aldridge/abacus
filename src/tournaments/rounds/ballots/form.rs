@@ -201,15 +201,10 @@ pub fn fields_of_single_ballot_form(
 
                                 @let existing_points = existing_team.and_then(|team| team.points);
                                 @if is_elim {
-                                    div class="d-flex gap-3" {
-                                        div class="form-check" {
-                                            input class="form-check-input" type="radio" id=(format!("win-{no}")) name=(format!("teams[{no}][points]")) value="1" checked[existing_points == Some(1)];
-                                            label class="form-check-label" for=(format!("win-{no}")) { "Win" }
-                                        }
-                                        div class="form-check" {
-                                            input class="form-check-input" type="radio" id=(format!("loss-{no}")) name=(format!("teams[{no}][points]")) value="0" checked[existing_points == Some(0)];
-                                            label class="form-check-label" for=(format!("loss-{no}")) { "Loss" }
-                                        }
+                                    input type="hidden" name=(format!("teams[{no}][present]")) value="1";
+                                    div class="form-check" {
+                                        input class="form-check-input" type="checkbox" id=(format!("advancing-{no}")) name=(format!("teams[{no}][points]")) value="1" checked[existing_points == Some(1)];
+                                        label class="form-check-label" for=(format!("advancing-{no}")) { "Advancing" }
                                     }
                                 } @else if !requires_speaker_order {
                                     label class="form-label fw-bold text-muted small text-uppercase mb-2" { "Points" }
